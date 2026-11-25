@@ -1,10 +1,10 @@
 /* ============================================================
-   KITABAH v2 — Service Worker v10
+   KITABAH v2 — Service Worker v11
    Strategi: cache-first + stale-while-revalidate untuk app shell
    supaya kunjungan ulang tetap cepat walau sinyal lemah.
    ============================================================ */
 
-const CACHE_NAME = 'ppg-siduta-cache-v10';
+const CACHE_NAME = 'ppg-siduta-cache-v11';
 
 const APP_SHELL = [
   './index.html',

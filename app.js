@@ -1860,6 +1860,12 @@ const NAV_ITEMS = {
     { id: 'kelola_kelas', icon: cogIcon(), label: 'Kelola Kelas Generus' },
     { id: 'santri', icon: usersIcon(), label: 'Data Santri', section: 'DATA & KELOLA' },
     { id: 'data_bk', icon: alertIcon(), label: 'Data BK' },
+    // Data Sarpras WAJIB ada di daftar ini: kartu "Menu Cepat" di dashboard sudah
+    // menampilkannya untuk role kelompok (lihat getQuickMenuItems). Dulu menu ini
+    // lupa didaftarkan di sini, jadi user kelompok bisa melihat kartunya tapi saat
+    // diklik renderPage() menolak dengan "Akses Ditolak". Tampilan tetap read-only
+    // (canEdit di renderSarpras hanya untuk admin & PJP Kelompok).
+    { id: 'sarpras', icon: boxIcon(), label: 'Data Sarpras' },
     { id: 'pengurus', icon: contactIcon(), label: 'Data Pengurus' },
     { id: 'data_jamaah', icon: usersIcon(), label: 'Data Jamaah' },
     { id: 'penerobosan', icon: clipboardCheckIcon(), label: 'Penerobosan Pusat' },
@@ -2960,7 +2966,12 @@ function getQuickMenuItems() {
     { page: 'kalender_ppg', emoji: '📅', label: 'Kalender Kegiatan PPG', roles: ['admin','daerah'] },
     { page: 'users', emoji: '⚙️', label: 'Kelola Pengguna', roles: ['admin'] },
   ];
-  return all.filter(x => x.roles.includes(u.role));
+  // Jangan cuma saring berdasarkan role: user bisa punya batasan akses_menu /
+  // akses_lintas (Kelola Pengguna → Atur Akses). Tanpa saringan ini, kartu Menu
+  // Cepat bisa menampilkan halaman yang lalu ditolak renderPage() ("Akses Ditolak").
+  const allowed = getAllowedMenuIds(u);
+  const allowedByLintas = (page) => [...allowed].some(id => id.startsWith(page + ':'));
+  return all.filter(x => x.roles.includes(u.role) && (allowed.has(x.page) || allowedByLintas(x.page)));
 }
 
 /* ===== PAGE: KURIKULUM ===== */
@@ -3704,13 +3715,21 @@ async function renderUsers() {
         : isKlpRole
           ? { kelompok_id: kelompokId, desa_id: klpTerpilih?.desa_id || null }
           : {};
+      // Kalau Peran/Level diganti, daftar menu tersimpan di akses_menu jadi tidak
+      // relevan lagi dengan role yang baru (contoh nyata: user dipindah dari "guru"
+      // ke "pjp_kelompok", tapi akses_menu lama tidak memuat 'sarpras' → menu Data
+      // Sarpras tetap terkunci selamanya). Karena itu reset ke default role baru.
+      const roleBerubah = role !== target.role;
+      const aksesPayload = roleBerubah ? { akses_menu: null } : {};
       try {
         await SB.anggota.update(target.id, {
           nama_lengkap: toTitleCase(nama), username, jabatan: jabatan || null, no_hp: noHp || null, role,
-          ...wilayahPayload
+          ...wilayahPayload,
+          ...aksesPayload
         });
         target.nama_lengkap = toTitleCase(nama); target.username = username; target.jabatan = jabatan || null; target.no_hp = noHp || null; target.role = role;
         Object.assign(target, wilayahPayload);
+        if (roleBerubah) target.akses_menu = null;
         logActivity('ubah', 'Kelola Pengguna', `Edit data user: ${target.nama_lengkap}`);
         showToast('Data tersimpan');
         closeModal('editUserModal');
@@ -7210,8 +7229,10 @@ async function renderSarpras() {
     allData = results.filter(Boolean).flat();
   } else if (u.kelompok_id) {
     allData = await SB.sarpras.getByKelompok(u.kelompok_id) || [];
-    // Auto-create item master jika belum ada
-    if (!allData.length) {
+    // Auto-create item master jika belum ada — HANYA untuk yang berhak mengedit
+    // (admin & PJP Kelompok). Role read-only (kelompok/wali_kbm) tidak boleh
+    // memicu penulisan data hanya karena membuka halaman ini.
+    if (canEdit && !allData.length) {
       const masterItems = await getMasterItems();
       const batch = masterItems.map(item => ({
         kelompok_id: u.kelompok_id, nama_item: item.toUpperCase(),
