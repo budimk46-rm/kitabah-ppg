@@ -2766,7 +2766,7 @@ async function renderDashboard() {
         <div class="fw-bold" style="font-size:15px; margin-bottom:12px; color:var(--green);">Menu Cepat</div>
         <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(130px,1fr)); gap:10px;">
           ${getQuickMenuItems().map(item => `
-            <button onclick="navigate('${item.page}')"
+            <button onclick="navigate('${item.target}')"
               style="padding:14px 10px; background:var(--cream-2); border-radius:var(--radius); border:1.5px solid var(--line); text-align:center; cursor:pointer; transition:all .15s;"
               onmouseover="this.style.borderColor='var(--green)'; this.style.background='var(--green-soft)'"
               onmouseout="this.style.borderColor='var(--line)'; this.style.background='var(--cream-2)'">
@@ -2949,6 +2949,16 @@ async function loadOnlineUsersWidget() {
   } catch(e) { el.innerHTML = ''; /* diam-diam gagal, jangan ganggu dashboard */ }
 }
 
+// Emoji kartu Menu Cepat untuk menu yang TIDAK ada di daftar kurasi `all` di bawah
+// (menu yang diberikan admin lewat Akses Lintas Peran bisa menu apa saja).
+const QUICK_MENU_EMOJI = {
+  kurikulum: '📖', absensi: '📋', santri: '👥', rekap: '📊', sarpras: '📦',
+  data_jamaah: '🕌', musyawarah: '💬', mtms: '🧑‍🏫', penilaian: '📝',
+  raport_caberawit: '📄', kelola_kelas: '🗂️', pengurus: '🪪', data_bk: '🚨',
+  guru_sekolah: '🏫', penerobosan: '📌', absensi_pengajian: '🗓️', sub_pengajian: '🗓️',
+  rekap_raport: '📈', fgd_bk: '🤝', live_chat: '💬', profil_saya: '👤', settings: '⚙️',
+};
+
 function getQuickMenuItems() {
   const u = App.user;
   const all = [
@@ -2966,12 +2976,33 @@ function getQuickMenuItems() {
     { page: 'kalender_ppg', emoji: '📅', label: 'Kalender Kegiatan PPG', roles: ['admin','daerah'] },
     { page: 'users', emoji: '⚙️', label: 'Kelola Pengguna', roles: ['admin'] },
   ];
-  // Jangan cuma saring berdasarkan role: user bisa punya batasan akses_menu /
-  // akses_lintas (Kelola Pengguna → Atur Akses). Tanpa saringan ini, kartu Menu
-  // Cepat bisa menampilkan halaman yang lalu ditolak renderPage() ("Akses Ditolak").
+  // Menu Cepat dan sidebar harus menampilkan halaman yang SAMA dan bisa dibuka dengan
+  // cara yang sama. Bedanya cuma id-nya: sidebar jg memakai id menu biasa ("sarpras"),
+  // sedangkan halaman hasil Akses Lintas Peran memakai id sintetis
+  // ("sarpras:kelompok:K22"). Dulu kartu Menu Cepat selalu memanggil id menu biasa,
+  // jadi user yang aksesnya HANYA lewat lintas melihat kartu tapi saat diklik muncul
+  // "Akses Ditolak". Sekarang tiap kartu menyimpan `target` = id yang benar-benar
+  // diizinkan (id lintas kalau menu biasa tidak boleh).
   const allowed = getAllowedMenuIds(u);
-  const allowedByLintas = (page) => [...allowed].some(id => id.startsWith(page + ':'));
-  return all.filter(x => x.roles.includes(u.role) && (allowed.has(x.page) || allowedByLintas(x.page)));
+  const targetFor = (page) => allowed.has(page)
+    ? page
+    : ([...allowed].find(id => id.startsWith(page + ':')) || null);
+  const cards = all
+    .map(x => ({ ...x, target: targetFor(x.page) }))
+    .filter(x => x.target && x.roles.includes(u.role));
+  // Menu yang admin berikan lewat Akses Lintas Peran tapi tidak ada di daftar kurasi
+  // `all` di atas tetap ditambahkan — supaya isi Menu Cepat selalu sama dengan sidebar.
+  const sudahAda = new Set(cards.map(c => c.page));
+  (u.akses_lintas || '').split(',').map(s => s.trim()).filter(Boolean).forEach(entry => {
+    const [menuId, level] = entry.split(':');
+    if (!menuId || sudahAda.has(menuId) || menuId === 'dashboard' || menuId === 'settings') return;
+    if (!allowed.has(entry)) return;
+    const meta = (NAV_ITEMS[level === 'kelompok' ? 'pjp_kelompok' : level] || []).find(i => i.id === menuId);
+    if (!meta) return;
+    sudahAda.add(menuId);
+    cards.push({ page: menuId, target: entry, emoji: QUICK_MENU_EMOJI[menuId] || '📄', label: meta.label });
+  });
+  return cards;
 }
 
 /* ===== PAGE: KURIKULUM ===== */
