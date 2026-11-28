@@ -4209,6 +4209,55 @@ async function renderSantri() {
     openAddSantriModal(s.kelas_id || null, s, async () => { await renderSantri(); });
   };
 
+  // ── Hapus permanen langsung dari Data Santri ─────────────────────────────────
+  // Sama seperti tombol "Hapus Permanen" di Kelola Kelas Generus: baris santri (dan
+  // riwayat absensi/progress miliknya) dihapus TOTAL dan tidak bisa dikembalikan.
+  // Karena itu konfirmasinya DUA lapis, menyebut kelas asal + nama lengkap, dan kalau
+  // database menolak karena masih ada data terkait, ditawari "nonaktifkan" saja.
+  // Beda dengan "Keluarkan dari kelas" (STR_delete) yang datanya tetap ada.
+  function hapusSantriBtnHtml(s) {
+    if (!canEditSantri || !s || !s.id) return '';
+    return `<button class="btn-icon danger" onclick="SD_hapusSantri('${s.id}')" title="Hapus permanen (data generus &amp; riwayat absensinya dihapus total, tidak bisa dikembalikan)" style="padding:2px 5px; background:#fbe4e4;">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+    </button>`;
+  }
+  // Satu sel aksi untuk semua baris nama (detail admin/desa, per kelas, & belum masuk kelas).
+  function santriRowActionsHtml(s) {
+    const btns = editSantriBtnHtml(s) + hapusSantriBtnHtml(s);
+    return btns ? `<div style="display:flex; gap:4px; justify-content:center;">${btns}</div>` : '';
+  }
+  window.SD_hapusSantri = async (id) => {
+    // Cari lewat santriById (sudah difilter sesuai peran), jadi onclick yang "nyasar"
+    // ke santri di luar wilayah tugas tidak akan pernah menghapus apa pun.
+    const s = santriById.get(id);
+    if (!s) { showToast('Data generus tidak ditemukan — muat ulang halaman', true); return; }
+    if (!canEditSantri) { showToast('Akunmu tidak punya izin menghapus data generus', true); return; }
+    const nama = s.nama || '(tanpa nama)';
+    const kelasNama = s.kelas?.nama_kelas || s.kelas?.jenjang || 'Belum Masuk Kelas';
+    if (!confirm(`⚠️ HAPUS PERMANEN "${nama}"?\n\nKelas: ${kelasNama}\n\nData generus ini akan dihapus TOTAL dari sistem, termasuk riwayat absensi & progress-nya, dan TIDAK BISA DIKEMBALIKAN.\n\nKalau maksudnya cuma mengeluarkan dari kelas atau memindahkan ke kelas lain, pakai menu Kelola Kelas Generus — datanya tetap tersimpan di sana.`)) return;
+    if (!confirm(`Konfirmasi sekali lagi — hapus permanen "${nama}"? Langkah ini tidak bisa dibatalkan.`)) return;
+    try {
+      await SB.santri.delete(id);
+      App.cache.allSantri = null;
+      logActivity('hapus', 'Data Santri', `Hapus permanen data generus "${nama}" (${kelasNama})`);
+      showToast(`${nama} dihapus permanen ✓`);
+      await renderSantri();
+    } catch(e) {
+      // Umumnya 409/FK: masih punya riwayat absensi / progress / tautan keluarga.
+      const pakaiNonaktif = confirm(`Gagal menghapus permanen "${nama}":\n${e.message}\n\nKemungkinan generus ini masih punya data terkait (riwayat absensi/progress/tautan keluarga) yang menolak dihapus.\n\nNonaktifkan saja? Datanya tetap tersimpan di database, tapi hilang dari semua daftar & rekap generus aktif.`);
+      if (!pakaiNonaktif) return;
+      try {
+        await SB.santri.softDelete(id);
+        App.cache.allSantri = null;
+        logActivity('ubah', 'Data Santri', `Menonaktifkan data generus "${nama}" (hapus permanen ditolak: ${e.message})`);
+        showToast(`${nama} dinonaktifkan (bukan dihapus)`);
+        await renderSantri();
+      } catch(e2) {
+        showToast('Gagal menonaktifkan: ' + e2.message, true);
+      }
+    }
+  };
+
   // Hitung statistik per tingkatan per kelompok
   const TINGKATAN_LIST = ['caberawit','pra_remaja','remaja','pra_nikah'];
 
@@ -4268,7 +4317,7 @@ async function renderSantri() {
             <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel||'-'})</span>
             ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
           </td>
-          <td style="background:#fff; text-align:center;">${editSantriBtnHtml(s)}</td>
+          <td style="background:#fff; text-align:center;">${santriRowActionsHtml(s)}</td>
         </tr>`;
       });
     });
@@ -4398,7 +4447,7 @@ async function renderSantri() {
               <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel})</span>
               ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
             </td>
-            <td style="text-align:center;">${editSantriBtnHtml(s)}</td>
+            <td style="text-align:center;">${santriRowActionsHtml(s)}</td>
           </tr>`;
         });
       } else {
@@ -4412,7 +4461,7 @@ async function renderSantri() {
 
     // Santri yang belum masuk kelas (kelas_id kosong) tetap didaftar di sini: sebelumnya
     // mereka ikut dihitung di baris total kelompok tapi namanya tidak pernah muncul,
-    // jadi angkanya terasa tidak cocok. Sekalian bisa langsung edit dari halaman ini.
+    // jadi angkanya terasa tidak cocok. Sekalian bisa langsung edit / hapus dari sini.
     const belumKelas = santriFiltered.filter(s => !s.kelas?.id);
     if (belumKelas.length) {
       tabelBody += `<tr style="background:var(--green-soft); border-top:2px solid var(--green);">
@@ -4427,7 +4476,7 @@ async function renderSantri() {
             <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel||'-'})</span>
             ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
           </td>
-          <td style="text-align:center;">${editSantriBtnHtml(s)}</td>
+          <td style="text-align:center;">${santriRowActionsHtml(s)}</td>
         </tr>`;
       });
     }
@@ -4569,6 +4618,7 @@ async function renderSantri() {
       <div style="margin-top:8px; font-size:11px; color:var(--ink-soft);">
         L = Laki-laki · P = Perempuan · Tingkatan dihitung dari usia per 1 Juli ${new Date().getFullYear()}
         ${(isAdmin || isDesa) ? ' · Klik baris nama kelompok untuk lihat daftar nama per kelas' : ''}
+        ${canEditSantri ? ' · ✏️ = edit data generus · 🗑️ = hapus permanen (tidak bisa dikembalikan)' : ''}
       </div>
     </div>
   `;
