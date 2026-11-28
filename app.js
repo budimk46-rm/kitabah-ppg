@@ -6937,6 +6937,18 @@ async function renderPenilaian() {
 }
 
 /* ===== PAGE: DATA BK ===== */
+// Aturan kategori Data BK — SATU sumber, dipakai renderDataBK() dan bisa diuji terpisah.
+// Masuk BK kalau:
+//   1) kehadiran di bawah 50%  (dibandingkan tanpa pembulatan: h/total < 0,5  ⇔  2h < total,
+//      supaya 49,5% tidak ikut dibulatkan jadi 50% lalu lolos dari BK), ATAU
+//   2) kelasnya BELUM PUNYA pertemuan sama sekali (total 0) — tidak ada KBM yang bisa diikuti,
+//      jadi SELURUH generus di kelas itu masuk kategori BK.
+function klasifikasiBK(h, total) {
+  const tanpaPertemuan = !total;
+  const pct = total ? Math.round(h / total * 100) : 0;
+  return { pct, tanpaPertemuan, isBK: tanpaPertemuan || (h * 2 < total) };
+}
+
 async function renderDataBK() {
   const main = document.getElementById('mainContent');
   const u = App.user;
@@ -6973,9 +6985,13 @@ async function renderDataBK() {
       }
       const kelasMeta = await Promise.all(kelasList.map(async kls => {
         const ptList = (await SB.pertemuan.getByKelas(kls.id, getTahunAjaran())).filter(p => p.bulan === bulan);
-        if (!ptList.length) return null;
         let santriList = await SB.santri.getByKelas(kls.id);
         if (kls._isGab) santriList = santriList.filter(s => s.kelompok_asal_id === klp.id);
+        // Kelas TANPA pertemuan bulan ini JANGAN dibuang (dulu `if (!ptList.length) return null`
+        // bikin generusnya hilang dari Data BK): sesuai aturan, kelas yang belum punya pertemuan
+        // membuat SELURUH generusnya masuk kategori BK. Yang dibuang cuma kelas tanpa pertemuan
+        // DAN tanpa santri — tidak ada apa pun yang bisa ditampilkan/hitung dari kelas itu.
+        if (!ptList.length && !santriList.length) return null;
         // Tetap dipertahankan meski santriList kosong — supaya jumlah pertemuan tidak hilang dari hitungan
         return { kls, ptList, santriList };
       }));
@@ -6992,7 +7008,8 @@ async function renderDataBK() {
     klpMeta.forEach(({ klp, kelasMeta }) => {
       bkData[klp.id] = [];
       pertemuanCount[klp.id] = kelasMeta.reduce((sum, m) => sum + m.ptList.length, 0);
-      pertemuanDetail[klp.id] = kelasMeta.map(m => ({ namaKelas: m.kls.nama_kelas || m.kls.jenjang, jenjang: m.kls.jenjang, count: m.ptList.length }));
+      pertemuanDetail[klp.id] = kelasMeta.filter(m => m.ptList.length)
+        .map(m => ({ namaKelas: m.kls.nama_kelas || m.kls.jenjang, jenjang: m.kls.jenjang, count: m.ptList.length }));
       kelasMeta.forEach(({ kls, ptList, santriList }) => {
         santriList.forEach(s => {
           let h = 0;
@@ -7000,10 +7017,10 @@ async function renderDataBK() {
             const a = (absByPt[p.id]||[]).find(x => x.santri_id === s.id);
             if (a?.status === 'H') h++;
           });
-          const pct = Math.round(h / ptList.length * 100);
-          if (pct < 50) {
+          const { pct, tanpaPertemuan, isBK } = klasifikasiBK(h, ptList.length);
+          if (isBK) {
             bkData[klp.id].push({
-              santri: s, kelas: kls, pct, h, total: ptList.length,
+              santri: s, kelas: kls, pct, h, total: ptList.length, tanpaPertemuan,
               kelasNama: kls.nama_kelas || kls.jenjang,
             });
           }
@@ -7048,6 +7065,7 @@ async function renderDataBK() {
     const totalL = allBK.filter(d => d.santri.jenis_kel === 'L').length;
     const totalP = allBK.filter(d => d.santri.jenis_kel === 'P').length;
     const totalAll = allBK.length;
+    const totalTanpaPertemuan = allBK.filter(d => d.tanpaPertemuan).length;
 
     const scopeLabel = isKelompok ? (kelompokMap[u.kelompok_id]?.nama||'') : isDesa ? (DESA_NAMA_MAP[u.desa_id]||'Desa') : 'Daerah Sidoarjo Utara';
 
@@ -7063,12 +7081,25 @@ async function renderDataBK() {
         byKelas[kn].push(d);
       });
 
-      contentHtml = Object.entries(byKelas).length ? Object.entries(byKelas).map(([kelasNama, list]) => `
+      const adaPertemuanKlp = !!pertemuanCount[u.kelompok_id];
+      const bannerTanpaPertemuan = (!adaPertemuanKlp && myBK.length) ? `
+        <div class="card" style="border-left:4px solid var(--rose); background:#fdeaea; margin-bottom:12px; padding:10px 14px;">
+          <div style="font-size:12.5px; color:var(--rose); font-weight:700; line-height:1.45;">
+            ⚠️ Belum ada pertemuan KBM di kelompok ini bulan ${escHtml(selectedBulan)}.
+            Sesuai aturan, seluruh generus yang sudah punya kelas otomatis masuk kategori BK.
+          </div>
+        </div>` : '';
+
+      contentHtml = bannerTanpaPertemuan + (Object.entries(byKelas).length ? Object.entries(byKelas).map(([kelasNama, list]) => {
+        // Kelas yang sama sekali belum punya pertemuan → semua generusnya BK, tanpa perlu cek absensi.
+        const kelasTanpaPertemuan = list.every(d => d.tanpaPertemuan);
+        return `
         <div class="card" style="margin-bottom:12px;">
           <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
             <div class="fw-bold" style="color:var(--rose); font-size:14px;">🔴 ${escHtml(kelasNama)}</div>
             <span class="badge badge-rose">${list.length} generus</span>
           </div>
+          ${kelasTanpaPertemuan ? '<div style="font-size:11.5px; color:var(--rose); font-weight:700; margin-bottom:8px; line-height:1.4;">⚠️ Kelas ini belum punya pertemuan bulan ini — seluruh generusnya otomatis masuk BK.</div>' : ''}
           <div class="table-wrap"><table style="width:100%; border-collapse:collapse;">
             <thead><tr style="background:var(--rose);">
               <th style="color:#fff; padding:6px; font-size:11px; width:30px;">No</th>
@@ -7081,14 +7112,15 @@ async function renderDataBK() {
               <td style="padding:5px 6px; font-size:12px; text-align:center;">${i+1}</td>
               <td style="padding:5px 8px; font-size:13px; font-weight:600; color:#111;">${escHtml(d.santri.nama)}</td>
               <td style="padding:5px 6px; font-size:12px; text-align:center; font-weight:700; color:${d.santri.jenis_kel==='L'?'#1a6b3a':'#a6483b'};">${d.santri.jenis_kel}</td>
-              <td style="padding:5px 6px; font-size:12px; text-align:center;">${d.total}x</td>
-              <td style="padding:5px 8px; font-size:12px; text-align:center; font-weight:800; color:var(--rose);">${d.pct}% (${d.h}/${d.total})</td>
+              <td style="padding:5px 6px; font-size:12px; text-align:center; color:${d.tanpaPertemuan?'var(--ink-soft)':'inherit'};">${d.tanpaPertemuan ? 'belum ada' : d.total+'x'}</td>
+              <td style="padding:5px 8px; font-size:12px; text-align:center; font-weight:800; color:var(--rose);">${d.tanpaPertemuan ? 'belum ada KBM' : `${d.pct}% (${d.h}/${d.total})`}</td>
             </tr>`).join('')}</tbody>
           </table></div>
-        </div>`).join('')
+        </div>`;
+      }).join('')
         : (kelompokList[0] && !pertemuanCount[kelompokList[0].id]
-            ? '<div class="card" style="text-align:center; padding:24px;"><div style="font-size:24px; margin-bottom:8px;">📭</div><div style="font-size:14px; color:var(--ink-soft); font-weight:700;">Belum ada pertemuan di kelompok ini bulan ini.</div></div>'
-            : '<div class="card" style="text-align:center; padding:24px;"><div style="font-size:24px; margin-bottom:8px;">✅</div><div style="font-size:14px; color:var(--green); font-weight:700;">Alhamdulillah, tidak ada generus di bawah 50% kehadiran bulan ini.</div></div>');
+            ? '<div class="card" style="text-align:center; padding:24px;"><div style="font-size:24px; margin-bottom:8px;">📭</div><div style="font-size:14px; color:var(--ink-soft); font-weight:700;">Belum ada pertemuan & belum ada generus di kelompok ini bulan ini.</div></div>'
+            : '<div class="card" style="text-align:center; padding:24px;"><div style="font-size:24px; margin-bottom:8px;">✅</div><div style="font-size:14px; color:var(--green); font-weight:700;">Alhamdulillah, tidak ada generus di bawah 50% kehadiran bulan ini.</div></div>'));
     } else {
       // === Level Desa/Daerah: jumlah per kelompok ===
       const byDesa = {};
@@ -7118,7 +7150,7 @@ async function renderDataBK() {
                 ${detail.length ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="10" height="10" style="transition:transform .15s;"><polyline points="6 9 12 15 18 9"/></svg>' : ''}
               </span>
             </td>
-            <td style="padding:6px 8px; text-align:center; font-size:13px; font-weight:700; color:${!ptmCount ? 'var(--ink-soft)' : (kb.length?'var(--rose)':'var(--green)')};">${!ptmCount ? '—' : (kb.length || '✅')}</td>
+            <td style="padding:6px 8px; text-align:center; font-size:13px; font-weight:700; color:${kb.length ? 'var(--rose)' : (ptmCount ? 'var(--green)' : 'var(--ink-soft)')};">${kb.length || (ptmCount ? '✅' : '—')}</td>
             <td style="padding:6px 8px; text-align:center; font-size:12px; color:#1a6b3a; font-weight:700;">${kL||'—'}</td>
             <td style="padding:6px 8px; text-align:center; font-size:12px; color:#a6483b; font-weight:700;">${kP||'—'}</td>
           </tr>
@@ -7155,13 +7187,17 @@ async function renderDataBK() {
         <div>
           <h1 class="page-title">Data BK</h1>
           <p style="font-size:14px; font-weight:600; color:#111; margin:4px 0 0;">${escHtml(scopeLabel)} · Bulan ${selectedBulan} · TA ${getTahunAjaran()}</p>
-          <p style="font-size:12px; color:var(--ink-soft); margin-top:2px;">Generus dengan kehadiran di bawah 50%</p>
+          <p style="font-size:12px; color:var(--ink-soft); margin-top:2px;">Kehadiran di bawah 50% · kelas tanpa pertemuan → seluruh generusnya masuk BK</p>
         </div>
       </div>
 
       <div style="background:var(--green-soft); border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:12px; color:var(--green); line-height:1.6;">
         ℹ️ Persentase dihitung dari jumlah pertemuan yang <b>sudah dilaksanakan</b> bulan ini (kolom "Pertemuan KBM"), bukan dari target sebulan penuh. Kalau bulan berjalan baru mulai dan pertemuannya masih sedikit, angka persentase belum tentu mencerminkan pola kehadiran sebenarnya — perhatikan juga kolom "Pertemuan KBM" sebelum menyimpulkan.
       </div>
+      ${totalTanpaPertemuan ? `
+      <div style="background:#fdeaea; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:12px; color:var(--rose); line-height:1.6;">
+        ⚠️ <b>${totalTanpaPertemuan} generus</b> masuk BK karena kelasnya <b>belum punya pertemuan sama sekali</b> di bulan ${escHtml(selectedBulan)} (ditandai "belum ada KBM"). Seluruh generus di kelas itu otomatis masuk kategori BK sesuai aturan.
+      </div>` : ''}
 
       <div class="stat-grid" style="margin-bottom:16px;">
         <div class="stat-card"><div class="stat-num" style="color:var(--rose);">${totalAll}</div><div class="stat-label">Total BK</div></div>
