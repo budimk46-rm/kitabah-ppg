@@ -6943,6 +6943,8 @@ async function renderPenilaian() {
 //      supaya 49,5% tidak ikut dibulatkan jadi 50% lalu lolos dari BK), ATAU
 //   2) kelasnya BELUM PUNYA pertemuan sama sekali (total 0) — tidak ada KBM yang bisa diikuti,
 //      jadi SELURUH generus di kelas itu masuk kategori BK.
+//   3) generus BELUM MASUK KELAS (ditangani di loadBKData: tanpa kelas = tanpa KBM = BK,
+//      ditampilkan sebagai kartu "Belum Masuk Kelas").
 function klasifikasiBK(h, total) {
   const tanpaPertemuan = !total;
   const pct = total ? Math.round(h / total * 100) : 0;
@@ -6976,6 +6978,12 @@ async function renderDataBK() {
   const pertemuanCount = {}; // klpId → total pertemuan bulan ini (semua kelas, apapun hasil BK-nya)
   const pertemuanDetail = {}; // klpId → [{namaKelas, jenjang, count}] rincian per kelas
   async function loadBKData(bulan) {
+    // Generus yang BELUM MASUK KELAS: tanpa kelas tidak ada KBM yang bisa diikuti, jadi
+    // otomatis masuk Data BK sebagai kategori tersendiri. Satu request untuk semua kelompok.
+    const unassignedAll = await SB.santri.getUnassigned(kelompokList.map(k => k.id)) || [];
+    const unassignedByKlp = {}; // klpId → [santri]
+    unassignedAll.forEach(s => { (unassignedByKlp[s.kelompok_asal_id] ||= []).push(s); });
+
     // Fase 1: kumpulkan kelas + pertemuan + santri per kelompok (paralel, belum ambil absensi)
     const klpMeta = await Promise.all(kelompokList.map(async klp => {
       let kelasList = sortKelas(await SB.kelas.getByKelompok(klp.id));
@@ -7026,6 +7034,14 @@ async function renderDataBK() {
           }
         });
       });
+      // Generus belum masuk kelas → selalu masuk BK (label sendiri di tampilan)
+      (unassignedByKlp[klp.id] || []).forEach(s => {
+        bkData[klp.id].push({
+          santri: s, kelas: null, pct: 0, h: 0, total: 0,
+          tanpaPertemuan: true, tanpaKelas: true,
+          kelasNama: 'Belum Masuk Kelas',
+        });
+      });
     });
   }
 
@@ -7065,7 +7081,8 @@ async function renderDataBK() {
     const totalL = allBK.filter(d => d.santri.jenis_kel === 'L').length;
     const totalP = allBK.filter(d => d.santri.jenis_kel === 'P').length;
     const totalAll = allBK.length;
-    const totalTanpaPertemuan = allBK.filter(d => d.tanpaPertemuan).length;
+    const totalTanpaKelas = allBK.filter(d => d.tanpaKelas).length;
+    const totalTanpaPertemuan = allBK.filter(d => d.tanpaPertemuan && !d.tanpaKelas).length;
 
     const scopeLabel = isKelompok ? (kelompokMap[u.kelompok_id]?.nama||'') : isDesa ? (DESA_NAMA_MAP[u.desa_id]||'Desa') : 'Daerah Sidoarjo Utara';
 
@@ -7086,19 +7103,23 @@ async function renderDataBK() {
         <div class="card" style="border-left:4px solid var(--rose); background:#fdeaea; margin-bottom:12px; padding:10px 14px;">
           <div style="font-size:12.5px; color:var(--rose); font-weight:700; line-height:1.45;">
             ⚠️ Belum ada pertemuan KBM di kelompok ini bulan ${escHtml(selectedBulan)}.
-            Sesuai aturan, seluruh generus yang sudah punya kelas otomatis masuk kategori BK.
+            Sesuai aturan, seluruh generus yang sudah punya kelas otomatis masuk kategori BK
+            (generus yang belum masuk kelas juga masuk BK lewat kartu tersendiri di bawah).
           </div>
         </div>` : '';
 
       contentHtml = bannerTanpaPertemuan + (Object.entries(byKelas).length ? Object.entries(byKelas).map(([kelasNama, list]) => {
         // Kelas yang sama sekali belum punya pertemuan → semua generusnya BK, tanpa perlu cek absensi.
-        const kelasTanpaPertemuan = list.every(d => d.tanpaPertemuan);
+        // "Belum Masuk Kelas" = kelompok generus tanpa kelas sama sekali → selalu BK.
+        const kartuTanpaKelas = list.every(d => d.tanpaKelas);
+        const kelasTanpaPertemuan = !kartuTanpaKelas && list.every(d => d.tanpaPertemuan);
         return `
         <div class="card" style="margin-bottom:12px;">
           <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
-            <div class="fw-bold" style="color:var(--rose); font-size:14px;">🔴 ${escHtml(kelasNama)}</div>
-            <span class="badge badge-rose">${list.length} generus</span>
+            <div class="fw-bold" style="color:${kartuTanpaKelas ? '#8a6a24' : 'var(--rose)'}; font-size:14px;">${kartuTanpaKelas ? '🗂️' : '🔴'} ${escHtml(kelasNama)}</div>
+            <span class="badge ${kartuTanpaKelas ? 'badge-gold' : 'badge-rose'}">${list.length} generus</span>
           </div>
+          ${kartuTanpaKelas ? '<div style="font-size:11.5px; color:#8a6a24; font-weight:700; margin-bottom:8px; line-height:1.4;">⚠️ Generus ini belum masuk kelas mana pun, jadi belum ada KBM yang bisa diikuti — otomatis masuk kategori BK. Segera tempatkan ke kelas lewat menu Kelola Kelas.</div>' : ''}
           ${kelasTanpaPertemuan ? '<div style="font-size:11.5px; color:var(--rose); font-weight:700; margin-bottom:8px; line-height:1.4;">⚠️ Kelas ini belum punya pertemuan bulan ini — seluruh generusnya otomatis masuk BK.</div>' : ''}
           <div class="table-wrap"><table style="width:100%; border-collapse:collapse;">
             <thead><tr style="background:var(--rose);">
@@ -7113,7 +7134,7 @@ async function renderDataBK() {
               <td style="padding:5px 8px; font-size:13px; font-weight:600; color:#111;">${escHtml(d.santri.nama)}</td>
               <td style="padding:5px 6px; font-size:12px; text-align:center; font-weight:700; color:${d.santri.jenis_kel==='L'?'#1a6b3a':'#a6483b'};">${d.santri.jenis_kel}</td>
               <td style="padding:5px 6px; font-size:12px; text-align:center; color:${d.tanpaPertemuan?'var(--ink-soft)':'inherit'};">${d.tanpaPertemuan ? 'belum ada' : d.total+'x'}</td>
-              <td style="padding:5px 8px; font-size:12px; text-align:center; font-weight:800; color:var(--rose);">${d.tanpaPertemuan ? 'belum ada KBM' : `${d.pct}% (${d.h}/${d.total})`}</td>
+              <td style="padding:5px 8px; font-size:12px; text-align:center; font-weight:800; color:${d.tanpaKelas ? '#8a6a24' : 'var(--rose)'};">${d.tanpaKelas ? 'belum masuk kelas' : d.tanpaPertemuan ? 'belum ada KBM' : `${d.pct}% (${d.h}/${d.total})`}</td>
             </tr>`).join('')}</tbody>
           </table></div>
         </div>`;
@@ -7187,7 +7208,7 @@ async function renderDataBK() {
         <div>
           <h1 class="page-title">Data BK</h1>
           <p style="font-size:14px; font-weight:600; color:#111; margin:4px 0 0;">${escHtml(scopeLabel)} · Bulan ${selectedBulan} · TA ${getTahunAjaran()}</p>
-          <p style="font-size:12px; color:var(--ink-soft); margin-top:2px;">Kehadiran di bawah 50% · kelas tanpa pertemuan → seluruh generusnya masuk BK</p>
+          <p style="font-size:12px; color:var(--ink-soft); margin-top:2px;">Kehadiran di bawah 50% · kelas tanpa pertemuan & generus belum masuk kelas → masuk BK</p>
         </div>
       </div>
 
@@ -7197,6 +7218,10 @@ async function renderDataBK() {
       ${totalTanpaPertemuan ? `
       <div style="background:#fdeaea; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:12px; color:var(--rose); line-height:1.6;">
         ⚠️ <b>${totalTanpaPertemuan} generus</b> masuk BK karena kelasnya <b>belum punya pertemuan sama sekali</b> di bulan ${escHtml(selectedBulan)} (ditandai "belum ada KBM"). Seluruh generus di kelas itu otomatis masuk kategori BK sesuai aturan.
+      </div>` : ''}
+      ${totalTanpaKelas ? `
+      <div style="background:#fdf3dd; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:12px; color:#8a6a24; line-height:1.6;">
+        🗂️ <b>${totalTanpaKelas} generus</b> <b>belum masuk kelas</b> sama sekali (ditandai "belum masuk kelas"), jadi tidak punya KBM yang bisa diikuti dan otomatis masuk kategori BK. Tempatkan mereka ke kelas lewat menu Kelola Kelas agar kehadirannya bisa dinilai.
       </div>` : ''}
 
       <div class="stat-grid" style="margin-bottom:16px;">
