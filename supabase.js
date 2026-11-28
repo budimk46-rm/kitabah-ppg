@@ -17,36 +17,79 @@ const SB_HEADERS = {
 // se-31 kelompok) terpotong tanpa error dan bikin angka rekap salah (pernah
 // kejadian: progres materi tampil 0% padahal datanya ada, karena kelompok itu
 // kebagian halaman yang sudah lewat baris ke-1000).
+//
+// PENTING: paginasi Range WAJIB disertai ORDER BY yang unik & stabil. PostgREST
+// menerjemahkan Range jadi LIMIT/OFFSET, dan tanpa ORDER BY urutan baris antar
+// halaman tidak dijamin sama — satu baris bisa muncul 2x di halaman lain sementara
+// baris lain HILANG tanpa error apa pun. Pernah kejadian (Nov): query progress
+// 31 kelompok mengembalikan 2.481 baris tapi cuma 1.885 baris unik → 596 baris
+// hilang, progress materi Desa Timur 2 tampil 0-8% seolah kosong. Karena itu semua
+// helper GET besar di file ini memakai `&order=...` dengan `id` sebagai tie-breaker
+// terakhir. Sebagai jaring pengaman, sbFetch() mengulang otomatis request
+// multi-halaman yang belum punya `order=` memakai `order=id`.
 async function sbFetch(path, options = {}) {
   const url = `${SUPABASE_URL}/rest/v1/${path}`;
   const method = options.method || 'GET';
 
   if (method === 'GET') {
     const PAGE_SIZE = 1000;
-    let offset = 0;
-    let all = [];
-    for (;;) {
-      const res = await fetch(url, {
-        ...options,
-        headers: {
-          ...SB_HEADERS,
-          ...(options.headers || {}),
-          'Range-Unit': 'items',
-          'Range': `${offset}-${offset + PAGE_SIZE - 1}`,
-        },
-      });
-      if (!res.ok) {
-        const err = await res.text();
-        throw new Error(`Supabase error ${res.status}: ${err.slice(0, 300)}`);
+    // Tarik semua halaman Range utk satu URL. Return { all, halaman }.
+    const tarikSemua = async (u) => {
+      let offset = 0;
+      let all = [];
+      let halaman = 0;
+      for (;;) {
+        const res = await fetch(u, {
+          ...options,
+          headers: {
+            ...SB_HEADERS,
+            ...(options.headers || {}),
+            'Range-Unit': 'items',
+            'Range': `${offset}-${offset + PAGE_SIZE - 1}`,
+          },
+        });
+        if (!res.ok) {
+          const err = await res.text();
+          throw new Error(`Supabase error ${res.status}: ${err.slice(0, 300)}`);
+        }
+        halaman++;
+        if (res.status === 204) return { all: halaman === 1 ? null : all, halaman };
+        const text = await res.text();
+        if (!text || text.trim() === '') return { all: offset === 0 ? null : all, halaman };
+        const data = JSON.parse(text);
+        if (!Array.isArray(data)) return { all: data, halaman }; // objek tunggal — tidak perlu paginasi
+        all = all.concat(data);
+        if (data.length < PAGE_SIZE) break; // halaman terakhir
+        offset += PAGE_SIZE;
       }
-      if (res.status === 204) return null;
-      const text = await res.text();
-      if (!text || text.trim() === '') return offset === 0 ? null : all;
-      const data = JSON.parse(text);
-      if (!Array.isArray(data)) return data; // respons objek tunggal, bukan list — tidak perlu paginasi
-      all = all.concat(data);
-      if (data.length < PAGE_SIZE) break; // halaman terakhir
-      offset += PAGE_SIZE;
+      return { all, halaman };
+    };
+
+    const hasil = await tarikSemua(url);
+    const all = hasil.all;
+
+    // Jaring pengaman anti baris-hilang: hasil >1 halaman (lebih dari 1000 baris)
+    // tapi belum ada ORDER BY → ambil ulang dengan order=id (PK unik), pakai versi
+    // yang stabil itu. (Kalau totalnya pas ≤1000 baris, tidak ada risiko sama sekali.)
+    if (hasil.halaman > 1 && Array.isArray(all) && all.length > PAGE_SIZE && !/[?&]order=/.test(url)) {
+      try {
+        const urut = await tarikSemua(url + (url.includes('?') ? '&' : '?') + 'order=id');
+        const list = urut.all;
+        const ids = new Set(list.map(r => r && r.id));
+        // Pastikan memang stabil (tidak ada id kembar) sebelum dipakai.
+        if (Array.isArray(list) && list.length && ids.size === list.length) return list;
+      } catch (e) {
+        // Tabel/view tanpa kolom `id` (atau ada join yg bikin ambigu) → pakai hasil
+        // apa adanya, tapi baris kembar dibuang dulu supaya hitungan tidak menggelembung.
+        console.warn('sbFetch: gagal menyusun urutan stabil utk', path, '-', e.message);
+      }
+      const seen = new Set();
+      return all.filter(r => {
+        if (!r || r.id === undefined) return true;
+        if (seen.has(r.id)) return false;
+        seen.add(r.id);
+        return true;
+      });
     }
     return all;
   }
@@ -342,17 +385,19 @@ const sbMateri = {
 };
 
 // ============ KELAS ============
+// `id` di akhir ORDER BY = tie-breaker supaya paginasi Range (1000 baris/halaman)
+// tidak melompat/mengulang baris saat banyak kelas bernama sama antar kelompok.
 const sbKelas = {
   getByKelompok: (kelompokId) =>
-    sbFetch(`kelas?kelompok_id=eq.${kelompokId}&select=id,kelompok_id,desa_id,nama_kelas,jenjang,semester&order=nama_kelas,jenjang,semester`),
+    sbFetch(`kelas?kelompok_id=eq.${kelompokId}&select=id,kelompok_id,desa_id,nama_kelas,jenjang,semester&order=nama_kelas,jenjang,semester,id`),
   // Ambil kelas untuk BANYAK kelompok sekaligus dalam satu request
   getByKelompokIds: (kelompokIds) => {
     const ids = [...new Set(kelompokIds)].filter(Boolean);
     if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`kelas?kelompok_id=in.(${ids.join(',')})&select=id,kelompok_id,desa_id,nama_kelas,jenjang,semester&order=nama_kelas,jenjang,semester`);
+    return sbFetch(`kelas?kelompok_id=in.(${ids.join(',')})&select=id,kelompok_id,desa_id,nama_kelas,jenjang,semester&order=nama_kelas,jenjang,semester,id`);
   },
   getByDesa: (desaId) =>
-    sbFetch(`kelas?desa_id=eq.${desaId}&select=id,kelompok_id,desa_id,nama_kelas,jenjang,semester&order=nama_kelas,jenjang,semester`),
+    sbFetch(`kelas?desa_id=eq.${desaId}&select=id,kelompok_id,desa_id,nama_kelas,jenjang,semester&order=nama_kelas,jenjang,semester,id`),
   insert: async (data) => {
     try {
       return await sbFetch('kelas', { method: 'POST', headers: {'Prefer':'return=representation'}, body: JSON.stringify(data) });
@@ -366,29 +411,33 @@ const sbKelas = {
 };
 
 // ============ SANTRI ============
+// `id` di akhir ORDER BY = tie-breaker (nama kembar lumrah) supaya paginasi Range stabil.
 const sbSantri = {
   getByKelas: (kelasId) =>
-    sbFetch(`santri?kelas_id=eq.${kelasId}&aktif=eq.true&select=${KOLOM_SANTRI}&order=nama`),
+    sbFetch(`santri?kelas_id=eq.${kelasId}&aktif=eq.true&select=${KOLOM_SANTRI}&order=nama,id`),
   delete: (id) => sbFetch(`santri?id=eq.${id}`, { method: 'DELETE' }).then(r => { lsCacheClear(); return r; }),
   // Ambil santri untuk BANYAK kelas sekaligus dalam satu request
   getByKelasIds: (kelasIds) => {
     const ids = [...new Set(kelasIds)].filter(Boolean);
     if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`santri?kelas_id=in.(${ids.join(',')})&aktif=eq.true&select=${KOLOM_SANTRI}&order=nama`);
+    return sbFetch(`santri?kelas_id=in.(${ids.join(',')})&aktif=eq.true&select=${KOLOM_SANTRI}&order=nama,id`);
   },
   getUnassigned: (kelompokIds) => {
     const ids = [...new Set(Array.isArray(kelompokIds) ? kelompokIds : [kelompokIds])].filter(Boolean);
     if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`santri?aktif=eq.true&kelas_id=is.null&kelompok_asal_id=in.(${ids.map(id=>`"${id}"`).join(',')})&select=${KOLOM_SANTRI}&order=nama`);
+    return sbFetch(`santri?aktif=eq.true&kelas_id=is.null&kelompok_asal_id=in.(${ids.map(id=>`"${id}"`).join(',')})&select=${KOLOM_SANTRI}&order=nama,id`);
   },
   getByKelompok: (kelompokId) =>
-    sbFetch(`santri?aktif=eq.true&select=${KOLOM_SANTRI},kelas!inner(kelompok_id,jenjang,nama_kelas)&kelas.kelompok_id=eq.${kelompokId}&order=nama`),
+    sbFetch(`santri?aktif=eq.true&select=${KOLOM_SANTRI},kelas!inner(kelompok_id,jenjang,nama_kelas)&kelas.kelompok_id=eq.${kelompokId}&order=nama,id`),
   // Di-cache localStorage 30 menit (lebih pendek drpd materi/kelompok/desa krn santri lebih
   // sering diedit) — mutasi (insert/update/delete) di bawah otomatis hapus cache ini.
   getAll: async () => {
     const cached = lsCacheGet('santri', LS_CACHE_TTL_SHORT);
     if (cached) return cached;
-    const data = await sbFetch(`santri?aktif=eq.true&select=${KOLOM_SANTRI},kelas(id,kelompok_id,desa_id,jenjang,nama_kelas,kelompok(nama,desa_id))&order=nama&limit=5000`);
+    // TANPA `limit`: sbFetch() sudah memaginasi GET lewat Range (1000 baris/halaman).
+    // `limit=5000` dulu memasang batas keras di server — begitu santri aktif >5000,
+    // baris sisanya hilang diam-diam dan semua hitungan kehadiran/generus jadi kurang.
+    const data = await sbFetch(`santri?aktif=eq.true&select=${KOLOM_SANTRI},kelas(id,kelompok_id,desa_id,jenjang,nama_kelas,kelompok(nama,desa_id))&order=nama,id`);
     lsCacheSet('santri', data);
     return data;
   },
@@ -402,16 +451,18 @@ const sbSantri = {
 };
 
 // ============ PERTEMUAN ============
+// `id` sbg tie-breaker: banyak pertemuan bertanggal SAMA (satu tanggal, banyak kelas),
+// tanpa itu paginasi Range bisa mengulang/menghilangkan baris.
 const sbPertemuan = {
   getByKelas: (kelasId, ta, bulan) =>
-    sbFetch(`pertemuan?kelas_id=eq.${kelasId}${ta?'&tahun_ajaran=eq.'+encodeURIComponent(ta):''}${bulan?'&bulan=eq.'+encodeURIComponent(bulan):''}&select=*&order=tanggal.desc`),
+    sbFetch(`pertemuan?kelas_id=eq.${kelasId}${ta?'&tahun_ajaran=eq.'+encodeURIComponent(ta):''}${bulan?'&bulan=eq.'+encodeURIComponent(bulan):''}&select=*&order=tanggal.desc,id`),
   // Ambil pertemuan untuk BANYAK kelas sekaligus dalam satu request.
   // bulan opsional — kalau diisi, scope ke 1 bulan saja (jauh lebih hemat drpd tarik
   // satu tahun ajaran penuh tiap buka halaman rekap).
   getByKelasIds: (kelasIds, ta, bulan) => {
     const ids = [...new Set(kelasIds)].filter(Boolean);
     if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`pertemuan?kelas_id=in.(${ids.join(',')})${ta?'&tahun_ajaran=eq.'+encodeURIComponent(ta):''}${bulan?'&bulan=eq.'+encodeURIComponent(bulan):''}&select=*&order=tanggal.desc`);
+    return sbFetch(`pertemuan?kelas_id=in.(${ids.join(',')})${ta?'&tahun_ajaran=eq.'+encodeURIComponent(ta):''}${bulan?'&bulan=eq.'+encodeURIComponent(bulan):''}&select=*&order=tanggal.desc,id`);
   },
   insert: (data) => sbFetch('pertemuan', {
     method: 'POST',
@@ -455,7 +506,7 @@ const sbJurnal = {
   getMateriByKelompokIds: (kelompokIds, bulan) => {
     const ids = [...new Set(kelompokIds)].filter(Boolean);
     if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`jurnal_materi?select=materi_id,status,bulan_target,jurnal!inner(pertemuan!inner(kelas_id,kelas!inner(kelompok_id)))&jurnal.pertemuan.kelas.kelompok_id=in.(${ids.join(',')})${bulan?'&bulan_target=eq.'+encodeURIComponent(bulan):''}`);
+    return sbFetch(`jurnal_materi?select=id,materi_id,status,bulan_target,jurnal!inner(pertemuan!inner(kelas_id,kelas!inner(kelompok_id)))&jurnal.pertemuan.kelas.kelompok_id=in.(${ids.join(',')})${bulan?'&bulan_target=eq.'+encodeURIComponent(bulan):''}&order=id`);
   },
 };
 
@@ -474,7 +525,7 @@ const sbAbsensi = {
     const chunks = [];
     for (let i = 0; i < uniqueIds.length; i += CHUNK) chunks.push(uniqueIds.slice(i, i + CHUNK));
     const results = await Promise.all(chunks.map(c =>
-      sbFetch(`absensi?pertemuan_id=in.(${c.join(',')})&select=pertemuan_id,santri_id,status`)
+      sbFetch(`absensi?pertemuan_id=in.(${c.join(',')})&select=pertemuan_id,santri_id,status&order=pertemuan_id,santri_id`)
     ));
     return results.flat();
   },
@@ -486,16 +537,20 @@ const sbAbsensi = {
 };
 
 // ============ PROGRESS ============
+// `&order=id` WAJIB ada: tabel progress gampang lewat 1000 baris (2.481 baris utk
+// 1 bulan × 31 kelompok), dan tanpa ORDER BY paginasi Range jadi tidak stabil —
+// baris bisa dobel & sebagian hilang (penyebab "Progress Materi" suatu desa tampil
+// 0%/kosong padahal datanya ada). `id` = PK, unik & tidak pernah berubah.
 const sbProgress = {
   getByKelompok: (kelompokId, ta, bulan) =>
-    sbFetch(`progress?kelompok_id=eq.${kelompokId}${ta?'&tahun_ajaran=eq.'+encodeURIComponent(ta):''}${bulan?'&bulan=eq.'+encodeURIComponent(bulan):''}&select=*`),
+    sbFetch(`progress?kelompok_id=eq.${kelompokId}${ta?'&tahun_ajaran=eq.'+encodeURIComponent(ta):''}${bulan?'&bulan=eq.'+encodeURIComponent(bulan):''}&select=*&order=id`),
   // Ambil progress untuk BANYAK kelompok sekaligus dalam satu request.
   // bulan opsional — scope ke 1 bulan saja (jauh lebih hemat drpd tarik satu tahun
   // ajaran penuh tiap buka halaman rekap).
   getByKelompokIds: (kelompokIds, ta, bulan) => {
     const ids = [...new Set(kelompokIds)].filter(Boolean);
     if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`progress?kelompok_id=in.(${ids.join(',')})${ta?'&tahun_ajaran=eq.'+encodeURIComponent(ta):''}${bulan?'&bulan=eq.'+encodeURIComponent(bulan):''}&select=*`);
+    return sbFetch(`progress?kelompok_id=in.(${ids.join(',')})${ta?'&tahun_ajaran=eq.'+encodeURIComponent(ta):''}${bulan?'&bulan=eq.'+encodeURIComponent(bulan):''}&select=*&order=id`);
   },
   toggle: async (kelompokId, materiId, bulan, userId, ta) => {
     const existing = await sbFetch(
@@ -522,7 +577,7 @@ const sbProgress = {
       });
     } catch(e) {}
   },
-  getAll: () => sbFetch('progress?select=*'),
+  getAll: () => sbFetch('progress?select=*&order=id'),
 };
 
 // ============ MUSYAWARAH ============
@@ -641,9 +696,9 @@ const sbMusKonfig = {
 // ============ PENILAIAN ============
 const sbPenilaian = {
   getByKelas: (kelasId, bulan, ta) =>
-    sbFetch(`penilaian?kelas_id=eq.${kelasId}&bulan=eq.${encodeURIComponent(bulan)}&tahun_ajaran=eq.${encodeURIComponent(ta)}&select=*`),
+    sbFetch(`penilaian?kelas_id=eq.${kelasId}&bulan=eq.${encodeURIComponent(bulan)}&tahun_ajaran=eq.${encodeURIComponent(ta)}&select=*&order=id`),
   getByKelompok: (klpId, bulan, ta) =>
-    sbFetch(`penilaian?kelompok_id=eq.${klpId}&bulan=eq.${encodeURIComponent(bulan)}&tahun_ajaran=eq.${encodeURIComponent(ta)}&select=*`),
+    sbFetch(`penilaian?kelompok_id=eq.${klpId}&bulan=eq.${encodeURIComponent(bulan)}&tahun_ajaran=eq.${encodeURIComponent(ta)}&select=*&order=id`),
   upsert: (data) =>
     sbFetch('penilaian', { method:'POST', headers:{'Prefer':'return=representation,resolution=merge-duplicates'}, body:JSON.stringify(data) }),
 };
@@ -784,12 +839,14 @@ const sbMateriRaport = {
 };
 const sbRaportNilai = {
   getBySantri: (santriId, semester, ta) =>
-    sbFetch(`raport_nilai?santri_id=eq.${santriId}&semester=eq.${semester}&tahun_ajaran=eq.${encodeURIComponent(ta)}&select=*`),
+    sbFetch(`raport_nilai?santri_id=eq.${santriId}&semester=eq.${semester}&tahun_ajaran=eq.${encodeURIComponent(ta)}&select=*&order=id`),
   // Ambil nilai untuk BANYAK santri sekaligus (dipakai rekap kelompok/desa/daerah)
+  // `order=id` wajib — 1.400+ santri × puluhan materi gampang lewat 1000 baris,
+  // tanpa ORDER BY paginasi Range bisa dobel/hilang.
   getBySantriIds: (santriIds, semester, ta) => {
     const ids = [...new Set(santriIds)].filter(Boolean);
     if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`raport_nilai?santri_id=in.(${ids.join(',')})&semester=eq.${semester}&tahun_ajaran=eq.${encodeURIComponent(ta)}&select=*`);
+    return sbFetch(`raport_nilai?santri_id=in.(${ids.join(',')})&semester=eq.${semester}&tahun_ajaran=eq.${encodeURIComponent(ta)}&select=*&order=id`);
   },
   upsertBulk: (rows) => sbFetch('raport_nilai?on_conflict=santri_id,materi_raport_id,semester,tahun_ajaran', {
     method: 'POST',
@@ -812,18 +869,18 @@ const sbRaportCatatan = {
 const sbNavLog = {
   insert: (userId) => sbFetch('user_nav_log', { method:'POST', headers:{'Prefer':'return=minimal'}, body: JSON.stringify({ user_id: userId }) }).catch(()=>{}),
   getInRange: (startIso, endIso) =>
-    sbFetch(`user_nav_log?created_at=gte.${encodeURIComponent(startIso)}&created_at=lt.${encodeURIComponent(endIso)}&select=user_id`),
+    sbFetch(`user_nav_log?created_at=gte.${encodeURIComponent(startIso)}&created_at=lt.${encodeURIComponent(endIso)}&select=user_id&order=id`),
 };
 
 // ============ DATA JAMAAH ============
 // ============ PENEROBOSAN PUSAT ============
 const sbPenerobosan = {
   getByKelompokBulan: (klpId, bulan, tahun) =>
-    sbFetch(`penerobosan_laporan?kelompok_id=eq.${klpId}&bulan=eq.${bulan}&tahun=eq.${tahun}&select=*`),
+    sbFetch(`penerobosan_laporan?kelompok_id=eq.${klpId}&bulan=eq.${bulan}&tahun=eq.${tahun}&select=*&order=id`),
   getByKelompokIds: (ids, bulan, tahun) => {
     const list = [...new Set(ids)].filter(Boolean);
     if (!list.length) return Promise.resolve([]);
-    return sbFetch(`penerobosan_laporan?kelompok_id=in.(${list.join(',')})&bulan=eq.${bulan}&tahun=eq.${tahun}&select=*`);
+    return sbFetch(`penerobosan_laporan?kelompok_id=in.(${list.join(',')})&bulan=eq.${bulan}&tahun=eq.${tahun}&select=*&order=id`);
   },
   upsert: (data) => sbFetch('penerobosan_laporan?on_conflict=kelompok_id,bulan,tahun', {
     method: 'POST', headers: {'Prefer':'return=representation,resolution=merge-duplicates'}, body: JSON.stringify(data),
@@ -875,11 +932,11 @@ const sbPengajianOverride = {
 };
 
 const sbJamaah = {
-  getByKelompok: (kid) => sbFetch(`jamaah?kelompok_id=eq.${kid}&aktif=eq.true&select=${KOLOM_JAMAAH}&order=nama`),
+  getByKelompok: (kid) => sbFetch(`jamaah?kelompok_id=eq.${kid}&aktif=eq.true&select=${KOLOM_JAMAAH}&order=nama,id`),
   getByKelompokIds: (ids) => {
     const list = [...new Set(ids)].filter(Boolean);
     if (!list.length) return Promise.resolve([]);
-    return sbFetch(`jamaah?kelompok_id=in.(${list.join(',')})&aktif=eq.true&select=${KOLOM_JAMAAH}&order=nama`);
+    return sbFetch(`jamaah?kelompok_id=in.(${list.join(',')})&aktif=eq.true&select=${KOLOM_JAMAAH}&order=nama,id`);
   },
   insert: async (data) => {
     try { return await sbFetch('jamaah', { method:'POST', headers:{'Prefer':'return=representation'}, body: JSON.stringify(data) }); }
@@ -895,12 +952,12 @@ const sbJamaahKeluarga = {
   getBySantriIds: (santriIds) => {
     const ids = [...new Set(santriIds)].filter(Boolean);
     if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`jamaah_keluarga?santri_id=in.(${ids.join(',')})&select=*`);
+    return sbFetch(`jamaah_keluarga?santri_id=in.(${ids.join(',')})&select=*&order=id`);
   },
   getByJamaahIds: (jamaahIds) => {
     const ids = [...new Set(jamaahIds)].filter(Boolean);
     if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`jamaah_keluarga?jamaah_id=in.(${ids.join(',')})&select=*`);
+    return sbFetch(`jamaah_keluarga?jamaah_id=in.(${ids.join(',')})&select=*&order=id`);
   },
   insertBulk: async (rows) => {
     if (!rows.length) return null;

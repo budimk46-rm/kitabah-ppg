@@ -498,14 +498,25 @@ function monthsForSemester(sem) {
    Tanpa ini, materi tidak muncul / target materi terbaca 0. */
 const BULAN_KOLOM_MATERI = ['juli','agustus','september','oktober','november','desember','januari','februari','maret','april','mei','juni'];
 
+// Penanda bulan mana saja yang isinya SUDAH ditempel ke array App.cache.materi saat ini.
+// JANGAN kembali pakai cek `rows[0][col] !== undefined`: ensureMateriJenjangBulan()
+// (dipanggil halaman Kurikulum) menempel 12 kolom bulan — sebagian bernilai '' kosong —
+// hanya ke baris SATU jenjang+semester. Kalau baris PERTAMA kurikulum (id R0001 = PAUD TK)
+// kebetulan termasuk, guard lama menganggap SELURUH kurikulum sudah termuat, sehingga
+// baris jenjang lain tidak pernah dapat isi kolom bulan -> 20 dari 757 baris -> target
+// materi 0 -> "Progress Materi" kosong di SEMUA kelompok (persis keluhan user setelah
+// membuka Kurikulum lalu Dashboard/Rekap). WeakMap otomatis reset begitu App.cache.materi
+// diganti array baru, jadi tidak ada penanda basi.
+const materiBulanDimuat = new WeakMap();
+
 // Muat 1 kolom bulan saja untuk SELURUH kurikulum, lalu tempel ke App.cache.materi.
-// Hasilnya di-cache di objeknya sendiri (r[col] !== undefined = sudah dimuat).
 async function ensureMateriBulan(bulan) {
   const rows = App.cache.materi;
   if (!bulan || !Array.isArray(rows) || !rows.length) return;
   const col = String(bulan).toLowerCase();
   if (!BULAN_KOLOM_MATERI.includes(col)) return;
-  if (rows[0][col] !== undefined) return;
+  let dimuat = materiBulanDimuat.get(rows);
+  if (dimuat && dimuat.has(col)) return;
   let partial = [];
   try {
     partial = await SB.materi.getBulan(col) || [];
@@ -516,6 +527,8 @@ async function ensureMateriBulan(bulan) {
   }
   const byId = new Map(partial.map(p => [p.id, p[col]]));
   rows.forEach(r => { r[col] = byId.get(r.id) || ''; });
+  if (!dimuat) { dimuat = new Set(); materiBulanDimuat.set(rows, dimuat); }
+  dimuat.add(col);
 }
 
 // Muat SEMUA 12 kolom bulan untuk satu jenjang+semester (dipakai halaman Kurikulum
@@ -624,6 +637,108 @@ async function refreshRealUserData() {
     if (navRelevantChanged && document.getElementById('sidebarNav')) renderNav();
   } catch(e) { /* diamkan, coba lagi interval berikutnya */ }
 }
+
+/* ===== "MASUK SEBAGAI" (IMPERSONASI) — KHUSUS ADMIN =====
+   Kenapa bukan "lihat password": sandi disimpan sebagai hash bcrypt (kolom password_hash)
+   dan diverifikasi lewat RPC server (SB.login / cekPassword) — hash tidak bisa dibalik jadi
+   teks. Jadi untuk membantu user yang kesulitan, admin "meminjam" identitas user tanpa perlu
+   tahu sandinya:
+     · identitas admin asli disimpan di localStorage 'kitabah_impersonasi' (tidak ditimpa);
+     · selama meminjam, banner merah di bawah layar selalu tampil + tombol kembali;
+     · mulai & selesai impersonasi dicatat ke activity_log (Log Aktivitas) atas nama admin.
+   Catatan: selama meminjam, heartbeat online mengirim nama user yang dipinjam (wajar, karena
+   aplikasi memang sedang dipakai sebagai user itu). */
+const IMPERSONASI_KEY = 'kitabah_impersonasi';
+
+function getImpersonasiBackup() {
+  try {
+    const raw = localStorage.getItem(IMPERSONASI_KEY);
+    const obj = raw ? JSON.parse(raw) : null;
+    return obj && obj.id ? obj : null;
+  } catch(e) { return null; }
+}
+function hapusImpersonasiBackup() {
+  try { localStorage.removeItem(IMPERSONASI_KEY); } catch(e) {}
+}
+function hapusBannerImpersonasi() {
+  const el = document.getElementById('impersonasiBanner');
+  if (el) el.remove();
+  document.body.style.paddingBottom = '';
+}
+function tampilkanBannerImpersonasi() {
+  const asli = getImpersonasiBackup();
+  if (!asli || !App.user) { hapusBannerImpersonasi(); return; }
+  let el = document.getElementById('impersonasiBanner');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'impersonasiBanner';
+    el.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:99999;background:#7a1d1d;color:#fff;'
+      + 'padding:9px 12px;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;'
+      + 'font-size:12.5px;line-height:1.35;box-shadow:0 -3px 14px rgba(0,0,0,.28);';
+    document.body.appendChild(el);
+  }
+  const roleLabel = ROLE_LABELS[App.user.role] || App.user.role || '';
+  el.innerHTML = `👁️ Anda memakai akun <b>${escHtml(App.user.nama_lengkap || '')}</b>`
+    + ` <span style="opacity:.85;">(${escHtml(App.user.username || '-')} · ${escHtml(roleLabel)})</span>`
+    + ` — akun asli: <b>${escHtml(asli.nama_lengkap || '')}</b>`
+    + ` <button onclick="USR_kembaliKeAdmin()" style="background:#fff;color:#7a1d1d;font-weight:800;border:0;`
+    + `border-radius:6px;padding:5px 11px;cursor:pointer;font-size:12px;">Kembali ke akun saya</button>`;
+  document.body.style.paddingBottom = '52px';
+}
+function resetCacheGantiIdentitas() {
+  App.cache = { materi: null, kelompok: null, desa: null, myProgress: null, allSantri: null };
+  App.currentPage = null;
+}
+
+async function mulaiImpersonasi(target) {
+  const asli = App.realUser || App.user;
+  if (!asli) return;
+  if (asli.role !== 'admin') { showToast('Hanya akun Admin yang bisa memakai fitur ini', true); return; }
+  // Jangan izinkan "Masuk sebagai" bersarang — sesi admin ASLI bisa tertimpa dan hilang.
+  if (getImpersonasiBackup()) {
+    showToast('Anda masih memakai akun lain — tekan "Kembali ke akun saya" dulu', true);
+    return;
+  }
+  if (!target || !target.id) return;
+  if (target.id === asli.id) { showToast('Itu akun Anda sendiri', true); return; }
+  if (target.status && target.status !== 'approved') { showToast('Akun ini belum aktif (belum approved)', true); return; }
+  const label = `${target.nama_lengkap || target.username} (${target.username})`;
+  const ok = confirm(
+    `Masuk sebagai ${label}?\n\n` +
+    `Anda akan memakai akun ini sampai menekan tombol "Kembali ke akun saya" di banner bawah.\n` +
+    `Semua yang Anda simpan akan tercatat atas nama user ini, dan aktivitas impersonasi masuk Log Aktivitas.`
+  );
+  if (!ok) return;
+
+  try { localStorage.setItem(IMPERSONASI_KEY, JSON.stringify(asli)); } catch(e) {}
+  // Dicatat SEBELUM identitas pindah, supaya jejaknya atas nama admin asli.
+  logActivity('impersonasi', 'Kelola Pengguna', `Admin ${asli.nama_lengkap} masuk sebagai ${label}`);
+  App.user = { ...target };
+  App.realUser = { ...target };
+  resetCacheGantiIdentitas();
+  try { localStorage.setItem('kitabah_session', JSON.stringify(App.user)); } catch(e) {}
+  hapusBannerImpersonasi();
+  await showShell();
+  tampilkanBannerImpersonasi();
+  showToast(`Sekarang memakai akun ${target.nama_lengkap || target.username}`);
+}
+
+async function kembaliKeAdmin() {
+  const asli = getImpersonasiBackup();
+  const dipakai = App.user;
+  hapusImpersonasiBackup();
+  hapusBannerImpersonasi();
+  if (!asli) { showToast('Sesi admin asli tidak ditemukan — silakan login ulang', true); doLogout(); return; }
+  App.user = { ...asli };
+  App.realUser = { ...asli };
+  resetCacheGantiIdentitas();
+  try { localStorage.setItem('kitabah_session', JSON.stringify(App.user)); } catch(e) {}
+  logActivity('impersonasi', 'Kelola Pengguna',
+    `Admin ${asli.nama_lengkap} selesai memakai akun ${dipakai?.nama_lengkap || dipakai?.username || '-'}`);
+  await showShell();
+  showToast('Kembali ke akun admin');
+}
+window.USR_kembaliKeAdmin = () => kembaliKeAdmin();
 
 // Badge "ada pesan baru" di menu Live Chat — cek ringan (cuma 1 timestamp, bukan isi pesan),
 // jalan tiap 60 detik selama aplikasi terbuka, di halaman manapun. Berhenti saat logout.
@@ -1660,6 +1775,10 @@ async function doRegister() {
 
 function doLogout() {
   if (App.user) logActivity('logout', 'Login', `${App.user.nama_lengkap} logout`);
+  // Kalau logout dilakukan saat sedang "Masuk sebagai" user lain, sesi admin asli &
+  // banner-nya ikut dibersihkan supaya tidak nyangkut ke login berikutnya.
+  hapusBannerImpersonasi();
+  hapusImpersonasiBackup();
   clearSession();
   showLogin();
 }
@@ -2163,6 +2282,12 @@ async function hitungRingkasanKbm(kelompokIds, bulan) {
   kelompokIds.forEach(kid => {
     perKlpMap[kid] = {
       totalPertemuan: 0, totalH: 0, totalSlot: 0,
+      // adaKelas[t] = kelompok ini PUNYA kelas di jenjang itu (menurut data kelas,
+      // bukan menurut ada/tidaknya pertemuan). Dipakai utk membedakan dua arti "—":
+      //  - kelasnya memang tidak ada   -> tetap "—" (dikecualikan dari rata-rata)
+      //  - kelasnya ADA tapi belum ada pertemuan/absensi bulan ini -> tampil 0%
+      //    (supaya jenjang yg belum diisi tidak "menghilang" dari tabel & dari rata-rata)
+      adaKelas: Object.fromEntries(FREKUENSI_TINGKATAN_LIST.map(t => [t, false])),
       freq: Object.fromEntries(FREKUENSI_TINGKATAN_LIST.map(t => [t, { target: 0, actual: 0 }])),
       materi: Object.fromEntries(FREKUENSI_TINGKATAN_LIST.map(t => [t, { target: 0, tercapai: 0 }])),
       hadir: Object.fromEntries(FREKUENSI_TINGKATAN_LIST.map(t => [t, { totalH: 0, totalSlot: 0 }])),
@@ -2209,6 +2334,9 @@ async function hitungRingkasanKbm(kelompokIds, bulan) {
       pk.totalH += kelasH;
       pk.totalSlot += kelasSlot;
       if (tingkatanKelas) {
+        // Kelasnya nyata ada di kelompok ini — walau belum ada pertemuan/absensi sama
+        // sekali bulan ini, jenjangnya tetap dihitung (bukan dianggap "tidak punya kelas").
+        pk.adaKelas[tingkatanKelas] = true;
         pk.hadir[tingkatanKelas].totalH += kelasH;
         pk.hadir[tingkatanKelas].totalSlot += kelasSlot;
         if (FREKUENSI_MIN_PER_BULAN[tingkatanKelas]) {
@@ -2221,7 +2349,20 @@ async function hitungRingkasanKbm(kelompokIds, bulan) {
     });
   });
 
-  const santriListScope = kelasRaw.flatMap(k => santriByKelas[k.id] || []);
+  // Total generus = jumlah ANGGOTA kelompok di scope (definisi tunggal kelompokSantriId),
+  // bukan jumlah santri di semua kelas: santri yang belum masuk kelas tetap dihitung di
+  // kelompok asalnya, dan santri kelas gabungan dihitung di kelompok asalnya (bukan host).
+  // Efeknya kartu "Total Generus" = jumlah angka per kelompok di tabel Rangking.
+  const generusByKlp = {};
+  kelompokIds.forEach(kid => { generusByKlp[kid] = 0; });
+  const santriListScope = [];
+  (allSantri || []).forEach(s => {
+    const kid = kelompokSantriId(s);
+    if (kid && Object.prototype.hasOwnProperty.call(generusByKlp, kid)) {
+      generusByKlp[kid]++;
+      santriListScope.push(s);
+    }
+  });
   const totalGenerus = santriListScope.length;
   const kelompokKosongIds = kelompokIds.filter(kid => !kelompokAdaPertemuan.has(kid));
   const perKelompok = kelompokIds.map(kid => {
@@ -2230,27 +2371,38 @@ async function hitungRingkasanKbm(kelompokIds, bulan) {
     const materiByTingkatan = {};
     const hadirByTingkatan = {};
     FREKUENSI_TINGKATAN_LIST.forEach(t => {
+      const ada = !!pk.adaKelas[t];
       const f = pk.freq[t];
       freqByTingkatan[t] = {
+        adaKelas: ada,
         actual: f.actual,
         target: f.target,
-        pct: f.target > 0 ? Math.min(100, Math.round(f.actual / f.target * 100)) : null,
+        // 0% (bukan "—") kalau kelompok memang punya kelas jenjang itu tapi belum ada
+        // pertemuan tercatat bulan ini — targetnya tetap jalan (12x/20x), cuma aktualnya 0.
+        pct: f.target > 0 ? Math.min(100, Math.round(f.actual / f.target * 100)) : (ada ? 0 : null),
       };
       const m = pk.materi[t];
       materiByTingkatan[t] = {
+        adaKelas: ada,
         actual: m.tercapai,
         target: m.target,
+        // Target materi 0 berarti kurikulum jenjang itu memang tidak punya materi bulan ini
+        // (bukan salah kelompok), jadi tetap "—" walau kelasnya ada.
         pct: m.target > 0 ? Math.round(m.tercapai / m.target * 100) : null,
       };
       const h = pk.hadir[t];
       hadirByTingkatan[t] = {
+        adaKelas: ada,
         totalH: h.totalH,
         totalSlot: h.totalSlot,
-        pct: h.totalSlot > 0 ? Math.round(h.totalH / h.totalSlot * 100) : null,
+        // Kelas ADA tapi belum ada pertemuan/absensi bulan ini -> 0% (bukan "—"),
+        // karena "—" sekarang khusus utk jenjang yg kelasnya memang tidak ada.
+        pct: h.totalSlot > 0 ? Math.round(h.totalH / h.totalSlot * 100) : (ada ? 0 : null),
       };
     });
     return {
       kelompokId: kid,
+      generus: generusByKlp[kid] || 0,
       totalPertemuan: pk.totalPertemuan,
       pctHadir: pk.totalSlot > 0 ? Math.round(pk.totalH/pk.totalSlot*100) : null,
       freqByTingkatan,
@@ -2275,17 +2427,30 @@ function pctCardColor(pct) {
   return pct >= 80 ? 'var(--green)' : pct >= 50 ? '#e6a817' : 'var(--rose)';
 }
 
-// Jumlah generus "milik" satu kelompok — sadar kelas gabungan: kalau kelasnya gabungan
-// (desa_id keisi), yg dihitung cuma santri yg kelompok_asal_id-nya kelompok ini (bukan
-// semua santri di kelas itu, krn itu gabungan beberapa kelompok sekaligus).
+// Kelompok "milik" seorang santri — SATU definisi untuk seluruh aplikasi, supaya angka
+// Jumlah Generus di Dashboard, Rekap Desa/Daerah, Data Generus (layar & PDF), dan cek
+// konfirmasi pendataan tidak saling berbeda:
+//   - kelas GABUNGAN (desa_id terisi) -> kelompok_asal_id santri (host cuma wadah;
+//     kalau asal kosong, baru jatuh ke pemilik kelas supaya tidak hilang dari hitungan)
+//   - kelas biasa                    -> pemilik kelas (kelompok_id)
+//   - belum masuk kelas              -> kelompok_asal_id
+function kelompokSantriId(s) {
+  if (!s) return null;
+  const kls = s.kelas;
+  if (!kls) return s.kelompok_asal_id || null;
+  if (kls.desa_id) return s.kelompok_asal_id || kls.kelompok_id || null;
+  return kls.kelompok_id || s.kelompok_asal_id || null;
+}
+
+// Daftar santri anggota satu kelompok (bukan cuma jumlah) — dipakai Rekap & Data Generus.
+function santriMilikKelompok(kelompokId, daftarSantri) {
+  const allSantri = daftarSantri || App.cache.allSantri || [];
+  return allSantri.filter(s => kelompokSantriId(s) === kelompokId);
+}
+
+// Jumlah generus "milik" satu kelompok — sadar kelas gabungan (lihat kelompokSantriId).
 function hitungJumlahGenerusKelompok(kelompokId) {
-  const allSantri = App.cache.allSantri || [];
-  return allSantri.filter(s => {
-    const kls = s.kelas;
-    if (!kls) return s.kelompok_asal_id === kelompokId;
-    if (kls.desa_id) return s.kelompok_asal_id === kelompokId;
-    return kls.kelompok_id === kelompokId;
-  }).length;
+  return santriMilikKelompok(kelompokId).length;
 }
 
 // Status konfirmasi pendataan: kalau jumlah jamaah/generus SEKARANG beda dari saat
@@ -2506,7 +2671,7 @@ async function renderDashboard() {
       const nama = rankingNameMap[r.kelompokId] || r.kelompokId;
       const cells = FREKUENSI_TINGKATAN_LIST.map(t => {
         const h = r.hadirByTingkatan[t];
-        const detail = h.totalSlot > 0 ? `<div style="font-size:9px; color:var(--ink-soft); font-weight:400;">${h.totalH}/${h.totalSlot}</div>` : '';
+        const detail = (h.totalSlot > 0 || h.adaKelas) ? `<div style="font-size:9px; color:var(--ink-soft); font-weight:400;">${h.totalH}/${h.totalSlot}</div>` : '';
         return `<td style="padding:6px 6px; font-size:12.5px; font-weight:700; color:var(--green); text-align:center;">${fmtPct(h.pct)}${detail}</td>`;
       }).join('');
       return `
@@ -2596,10 +2761,12 @@ async function renderDashboard() {
   };
 
   const KONFIRMASI_NOTE = ' Kelompok yang belum konfirmasi Pendataan Jamaah & Generus selesai, jenjang kosongnya dianggap 0% (bukan dikecualikan) — sesuaikan ke kondisi aktual setelah kelompoknya konfirmasi.';
+  // Biar tidak salah baca: "—" dan "0%" itu dua kondisi berbeda.
+  const TANDA_NOTE = ' Tanda "—" = kelompok itu memang tidak punya kelas di jenjang tersebut (dikecualikan dari rata-rata). Angka 0% = kelasnya ADA, tapi belum ada pertemuan/absensi tercatat bulan ini.';
   const RANK_CAPTION = {
-    frekuensi: 'Kepatuhan Frekuensi per jenjang usia = pertemuan aktual ÷ anjuran minimal bulan ini (Caberawit 5x/minggu, Pra Remaja/Remaja/Pra Nikah 3x/minggu). Rangking dari rata-rata jenjang yang kelompok itu punya kelasnya saja.' + KONFIRMASI_NOTE,
-    materi: 'Progress Materi per jenjang usia = jumlah materi yang diklik tuntas ÷ target materi kurikulum bulan ini, dihitung terpisah per jenjang. Rangking dari rata-rata jenjang yang kelompok itu punya kelasnya saja.' + KONFIRMASI_NOTE,
-    kehadiran: 'Kehadiran per jenjang usia = total hadir ÷ total slot kehadiran bulan ini, dihitung terpisah per jenjang (santri × pertemuan jenjang itu). Rangking dari rata-rata jenjang yang kelompok itu punya kelasnya saja.' + KONFIRMASI_NOTE,
+    frekuensi: 'Kepatuhan Frekuensi per jenjang usia = pertemuan aktual ÷ anjuran minimal bulan ini (Caberawit 5x/minggu, Pra Remaja/Remaja/Pra Nikah 3x/minggu). Rangking dari rata-rata jenjang yang kelompok itu punya kelasnya saja.' + TANDA_NOTE + KONFIRMASI_NOTE,
+    materi: 'Progress Materi per jenjang usia = jumlah materi yang diklik tuntas ÷ target materi kurikulum bulan ini, dihitung terpisah per jenjang. Rangking dari rata-rata jenjang yang kelompok itu punya kelasnya saja. Tanda "—" = kelompok tidak punya kelas di jenjang itu, atau kurikulum jenjang itu memang belum ada materi di bulan ini (dikecualikan dari rata-rata).' + KONFIRMASI_NOTE,
+    kehadiran: 'Kehadiran per jenjang usia = total hadir ÷ total slot kehadiran bulan ini, dihitung terpisah per jenjang (santri × pertemuan jenjang itu). Rangking dari rata-rata jenjang yang kelompok itu punya kelasnya saja.' + TANDA_NOTE + KONFIRMASI_NOTE,
   };
 
   const rankFnByMode = { frekuensi: rankingFrekuensiHtml, materi: rankingMateriHtml, kehadiran: rankingKehadiranHtml };
@@ -3578,6 +3745,9 @@ async function renderUsers() {
               <button class="btn-icon" onclick="USR_aturAkses('${u.id}')" title="Atur Akses Fitur">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>
               </button>
+              <button class="btn-icon" onclick="USR_masukSebagai(this.dataset.id, this.dataset.nama)" data-id="${u.id}" data-nama="${escHtml(u.nama_lengkap)}" title="Masuk sebagai user ini (tanpa perlu password)" style="background:var(--gold-soft);">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+              </button>
               <button class="btn-icon" onclick="USR_resetPassword(this.dataset.id, this.dataset.nama)" data-id="${u.id}" data-nama="${escHtml(u.nama_lengkap)}" title="Reset Password">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><rect x="3" y="11" width="18" height="11" rx="2"/><circle cx="12" cy="16" r="1"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>
               </button>
@@ -3774,6 +3944,14 @@ async function renderUsers() {
     };
 
     openModal('editUserModal');
+  };
+
+  // "Masuk sebagai" — admin meminjam identitas user ini (TANPA perlu tahu password) buat
+  // bantu kalau user kesulitan. Mesinnya ada di mulaiImpersonasi() / kembaliKeAdmin().
+  window.USR_masukSebagai = async (id, nama) => {
+    const target = allUsers.find(x => x.id === id);
+    if (!target) { showToast('Data user tidak ditemukan — muat ulang halaman', true); return; }
+    await mulaiImpersonasi(target);
   };
 
   window.USR_aturAkses = (id) => {
@@ -3979,6 +4157,13 @@ async function renderSantri() {
   const isDesa = u.role === 'desa' || u.role === 'desa_view';
   const isKelompok = u.role === 'kelompok' || u.role === 'pjp_kelompok' || u.role === 'guru';
 
+  // Siapa yang boleh edit data generus langsung dari halaman Data Santri (dashboard rekap).
+  // Disamakan dengan aturan di Kelola Kelas Generus (admin / pjp / guru / wali_kbm) dan
+  // ditambah role 'kelompok' — karena role ini sekarang juga sudah boleh mengedit Data Jamaah.
+  // Role daerah/desa/desa_view tetap read-only (fungsi mereka monitoring lintas kelompok).
+  const canEditSantri = u.role === 'admin' || u.role === 'pjp_kelompok' || u.role === 'kelompok'
+    || u.role === 'guru' || u.role === 'wali_kbm';
+
   // Load data master kelompok
   if (!App.cache.kelompok) App.cache.kelompok = await SB.kelompok.getAll();
 
@@ -3999,12 +4184,30 @@ async function renderSantri() {
 
   const kelompokIds = new Set(filteredKelompok.map(k => k.id));
   const santriFiltered = allSantri.filter(s => {
-    // Santri yang sudah masuk kelas: pakai kelompok dari kelasnya.
-    // Santri yang belum masuk kelas (kelas_id null): pakai kelompok_asal_id sebagai fallback,
-    // supaya tetap kehitung di Data Generus, bukan cuma muncul di Kelola Kelas Generus.
-    const kid = s.kelas?.kelompok_id || s.kelompok_asal_id;
+    // Kelompok anggota pakai definisi TUNGGAL (kelompokSantriId): kelas gabungan ikut
+    // kelompok_asal, dan santri yang belum masuk kelas ikut kelompok_asal_id — supaya
+    // angka Data Generus sama dengan Dashboard/Rekap.
+    const kid = kelompokSantriId(s);
     return kelompokIds.has(kid);
   });
+
+  // ── Edit data generus langsung dari Data Santri ──────────────────────────────
+  // Pakai modal yang sama dengan Kelola Kelas Generus (openAddSantriModal), jadi field
+  // yang bisa diubah: nama, tgl lahir, L/P, tingkatan, nama ortu, no. HP, NIS.
+  // kelas_id & kelompok TIDAK ikut berubah lewat jalur ini (pindah kelas tetap di
+  // Kelola Kelas Generus), supaya angka rekap per kelompok tidak bergeser tak sengaja.
+  const santriById = new Map(santriFiltered.map(s => [s.id, s]));
+  function editSantriBtnHtml(s) {
+    if (!canEditSantri || !s || !s.id) return '';
+    return `<button class="btn-icon" onclick="SD_editSantri('${s.id}')" title="Edit data generus" style="padding:2px 5px;">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 013 3L12 15l-4 1 1-4z"/></svg>
+    </button>`;
+  }
+  window.SD_editSantri = (id) => {
+    const s = santriById.get(id);
+    if (!s) { showToast('Data generus tidak ditemukan — muat ulang halaman', true); return; }
+    openAddSantriModal(s.kelas_id || null, s, async () => { await renderSantri(); });
+  };
 
   // Hitung statistik per tingkatan per kelompok
   const TINGKATAN_LIST = ['caberawit','pra_remaja','remaja','pra_nikah'];
@@ -4065,7 +4268,7 @@ async function renderSantri() {
             <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel||'-'})</span>
             ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
           </td>
-          <td style="background:#fff;"></td>
+          <td style="background:#fff; text-align:center;">${editSantriBtnHtml(s)}</td>
         </tr>`;
       });
     });
@@ -4134,7 +4337,7 @@ async function renderSantri() {
     tabelBody += statRow('TOTAL SELURUH DAERAH', statsTotal, true);
     Object.entries(desaMap).forEach(([desaNama, klpList], desaIdx) => {
       const santriDesa = santriFiltered.filter(s => {
-        const kid = s.kelas?.kelompok_id || s.kelompok_asal_id;
+        const kid = kelompokSantriId(s);
         const k = klpList.find(k => k.id === kid);
         return !!k;
       });
@@ -4151,7 +4354,7 @@ async function renderSantri() {
       </tr>`;
       tabelBody += statRow('Total ' + desaNama, statsDesa, false, false);
       klpList.forEach(k => {
-        const santriKlp = santriFiltered.filter(s => (s.kelas?.kelompok_id || s.kelompok_asal_id) === k.id);
+        const santriKlp = santriFiltered.filter(s => kelompokSantriId(s) === k.id);
         const statsKlp = hitungStats(santriKlp);
         tabelBody += klpRowWithDetail(k.nama, statsKlp, santriKlp);
       });
@@ -4161,7 +4364,7 @@ async function renderSantri() {
     tabelBody += statRow('TOTAL ' + (u.desa_nama || 'DESA SAYA'), statsTotal, true);
     Object.entries(desaMap).forEach(([desaNama, klpList]) => {
       klpList.forEach(k => {
-        const santriKlp = santriFiltered.filter(s => (s.kelas?.kelompok_id || s.kelompok_asal_id) === k.id);
+        const santriKlp = santriFiltered.filter(s => kelompokSantriId(s) === k.id);
         const statsKlp = hitungStats(santriKlp);
         tabelBody += klpRowWithDetail(k.nama, statsKlp, santriKlp);
       });
@@ -4195,7 +4398,7 @@ async function renderSantri() {
               <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel})</span>
               ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
             </td>
-            <td></td>
+            <td style="text-align:center;">${editSantriBtnHtml(s)}</td>
           </tr>`;
         });
       } else {
@@ -4205,6 +4408,28 @@ async function renderSantri() {
 
     if (!myKelasList.length) {
       tabelBody += `<tr><td colspan="6" style="padding:12px 10px; font-size:12px; color:var(--ink-soft); text-align:center;">Belum ada kelas. Tambahkan di menu Kelola Kelas Generus.</td></tr>`;
+    }
+
+    // Santri yang belum masuk kelas (kelas_id kosong) tetap didaftar di sini: sebelumnya
+    // mereka ikut dihitung di baris total kelompok tapi namanya tidak pernah muncul,
+    // jadi angkanya terasa tidak cocok. Sekalian bisa langsung edit dari halaman ini.
+    const belumKelas = santriFiltered.filter(s => !s.kelas?.id);
+    if (belumKelas.length) {
+      tabelBody += `<tr style="background:var(--green-soft); border-top:2px solid var(--green);">
+        <td style="padding:8px 10px; font-size:13px; font-weight:700; color:var(--green);">Belum Masuk Kelas</td>
+        <td colspan="4" style="padding:8px 10px; font-size:12px; color:var(--ink-soft);">generus yang belum dimasukkan ke kelas manapun</td>
+        <td style="text-align:center; font-weight:800; font-size:13px;">${belumKelas.length}</td>
+      </tr>`;
+      belumKelas.sort((a,b) => (a.nama||'').localeCompare(b.nama||'')).forEach((s, idx) => {
+        tabelBody += `<tr style="border-bottom:1px solid var(--line);">
+          <td colspan="5" style="padding:4px 10px 4px 24px; font-size:12.5px;">
+            ${idx+1}. ${escHtml(s.nama)}
+            <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel||'-'})</span>
+            ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
+          </td>
+          <td style="text-align:center;">${editSantriBtnHtml(s)}</td>
+        </tr>`;
+      });
     }
   }
 
@@ -4441,21 +4666,21 @@ async function renderSantri() {
           // Header desa
           page.drawRectangle({ x:ML, y:y-4, width:W-ML-MR, height:15, color:LGREEN });
           page.drawLine({ start:{x:ML,y:y+11}, end:{x:W-MR,y:y+11}, thickness:1.5, color:GREEN });
-          const santriDesa = santriFiltered.filter(s => klpList.find(k=>k.id===s.kelas?.kelompok_id));
+          const santriDesa = santriFiltered.filter(s => klpList.find(k=>k.id===kelompokSantriId(s)));
           page.drawText('Desa ' + desaNama + '  (' + santriDesa.length + ' generus)',
             { x:ML+4, y:y-1, font:fBold, size:9, color:GREEN });
           y -= 16;
           const statsDesa = hitungStats(santriDesa);
           drawRow('Total ' + desaNama, statsDesa, false, false);
           klpList.forEach(k => {
-            const sk = santriFiltered.filter(s=>s.kelas?.kelompok_id===k.id);
+            const sk = santriFiltered.filter(s=>kelompokSantriId(s)===k.id);
             drawRow(k.nama, hitungStats(sk), false, true);
           });
         });
       } else if (isDesa) {
         drawRow('TOTAL DESA', statsTotal, true);
         Object.values(desaMap).flat().forEach(k => {
-          const sk = santriFiltered.filter(s=>s.kelas?.kelompok_id===k.id);
+          const sk = santriFiltered.filter(s=>kelompokSantriId(s)===k.id);
           drawRow(k.nama, hitungStats(sk), false, true);
         });
       } else {
@@ -10667,7 +10892,14 @@ function jumlahkanCounts(daftarCounts) {
 async function renderJamaahEntry() {
   const main = document.getElementById('mainContent');
   const u = App.user;
-  const canEdit = u.role === 'pjp_kelompok' || u.role === 'admin';
+  const canEdit = u.role === 'pjp_kelompok' || u.role === 'kelompok' || u.role === 'admin';
+  // PENTING: role 'kelompok' (Pengelola Kelompok — mis. Ulil Amri / BK) WAJIB ikut boleh
+  // edit di sini. renderDataJamaah() memang mengarahkan pjp_kelompok & kelompok ke halaman
+  // ENTRI ini (bukan ke rekap), tapi dulu syaratnya cuma pjp_kelompok/admin. Akibatnya akun
+  // 'kelompok' cuma bisa MELIHAT: kolom Aksi tidak dirender (tidak ada tombol Edit/Hapus),
+  // tombol "+ Tambah Jamaah" / "Jadikan Santri" / "Transfer Data" ikut hilang — persis
+  // keluhan "di Data Jamaah edit santrinya tidak muncul". Role ini sudah boleh edit di menu
+  // lain (mis. Data Pengurus), jadi sekarang disamakan.
   if (!App.cache.kelompok) App.cache.kelompok = await SB.kelompok.getAll();
   const kelompokNama = (App.cache.kelompok||[]).find(k => k.id === u.kelompok_id)?.nama || '';
   main.innerHTML = '<div style="padding:40px; text-align:center;"><div class="spinner dark"></div></div>';
@@ -10682,7 +10914,16 @@ async function renderJamaahEntry() {
   // Anak bisa berupa jamaah (belum jadi santri) ATAU jamaah yang sudah "Jadikan Santri" (masih ada barisnya di sini).
   async function refreshJamaahData() {
     list = await SB.jamaah.getByKelompok(u.kelompok_id) || [];
-    santriKlp = await SB.santri.getByKelompok(u.kelompok_id) || [];
+    // Generus kelompok ini = yang sudah masuk kelas + yang masih "belum masuk kelas" tapi
+    // kelompok asalnya di sini. Yang belum masuk kelas WAJIB ikut ditarik: fungsi hitungan
+    // resmi (hitungJamaahPerKategoriKelompok / ambilNamaJamaahKelompok) memang sudah menghitung
+    // mereka, jadi kalau di halaman ini dilewatkan, angka di Data Jamaah bisa lebih kecil dari
+    // rekap Desa/Daerah — dan datanya sama sekali tidak bisa diedit dari menu Data Jamaah.
+    const [santriKelasKlp, santriBelumKelasKlp] = await Promise.all([
+      SB.santri.getByKelompok(u.kelompok_id),
+      SB.santri.getUnassigned(u.kelompok_id),
+    ]);
+    santriKlp = [...(santriKelasKlp || []), ...(santriBelumKelasKlp || [])];
 
     // Data Simpatisan (terpisah dari Data Jamaah) — tautan keluarganya sesama simpatisan
     // (kolom keluarga_dari_id) sudah ikut kebawa langsung di tiap baris, gak perlu query terpisah.
@@ -10713,7 +10954,9 @@ async function renderJamaahEntry() {
     santriKlp.filter(s => !santriIdSudahAdaJamaah.has(s.id)).forEach(s => {
       const virtualRow = {
         id: 'virtual_santri_' + s.id, nama: s.nama, jenis_kelamin: s.jenis_kel, tgl_lahir: s.tgl_lahir,
-        santri_id: s.id, status_menikah: null, keterangan: null, no_hp: null, _virtual: true,
+        // no_hp ikut dibawa dari Data Santri — dulu selalu null, jadi generus yang HP-nya sudah
+        // diisi di Data Santri tetap tampil "-" di sini (dan ikut kosong saat Transfer Data).
+        santri_id: s.id, status_menikah: null, keterangan: null, no_hp: s.no_hp || null, _virtual: true,
         simpatisan_wali_id: s.simpatisan_wali_id || null,
       };
       list.push(virtualRow);
@@ -11012,13 +11255,22 @@ async function renderJamaahEntry() {
                   </div>
                 </td>
                 ${canEdit ? `<td style="padding:7px 10px; text-align:center;">
-                  ${x._virtual ? (duplikatLintasKelompokMap.has(x.id) ? (() => {
+                  ${x._virtual ? (() => {
+                    // Baris "virtual" = data generus yang masuk lewat menu lain (Data Santri,
+                    // Kelola Kelas Generus, Import Excel) dan belum punya baris Data Jamaah
+                    // sendiri. Sumber datanya ada di tabel santri, jadi tombol Edit diarahkan
+                    // ke modal Edit Data Generus (JMH_editSantri). Sebelumnya cuma ada tulisan
+                    // "Data Santri" tanpa tombol apa pun — datanya jadi tidak bisa diperbaiki
+                    // dari menu Data Jamaah sama sekali.
                     const dup = duplikatLintasKelompokMap.get(x.id);
-                    return `<div style="font-size:10px; color:var(--rose); font-weight:700; line-height:1.5;">
-                      ⚠️ Sudah ada di<br>"${escHtml(dup.kelompokAsalNama)}"<br>
-                      <a href="#" onclick="JMH_kembalikanKeAsal('${dup.santriId}','${escHtml(x.nama)}','${escHtml(dup.kelompokAsalNama)}'); return false;" style="color:var(--rose); text-decoration:underline;">↩️ Kembalikan ke Asal</a>
+                    return `<div style="display:flex; flex-direction:column; gap:3px; align-items:center;">
+                      <button class="btn-icon" onclick="JMH_editSantri('${x.santri_id}')" title="Edit data generus (data ini berasal dari Data Santri)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 013 3L12 15l-4 1 1-4z"/></svg></button>
+                      ${dup ? `<div style="font-size:10px; color:var(--rose); font-weight:700; line-height:1.5;">
+                        ⚠️ Sudah ada di<br>"${escHtml(dup.kelompokAsalNama)}"<br>
+                        <a href="#" onclick="JMH_kembalikanKeAsal('${dup.santriId}','${escHtml(x.nama)}','${escHtml(dup.kelompokAsalNama)}'); return false;" style="color:var(--rose); text-decoration:underline;">↩️ Kembalikan ke Asal</a>
+                      </div>` : '<span style="font-size:10px; color:var(--ink-soft); font-style:italic;">Data Santri</span>'}
                     </div>`;
-                  })() : '<span style="font-size:10px; color:var(--ink-soft); font-style:italic;">Data Santri</span>') : `
+                  })() : `
                   <div style="display:flex; gap:3px; justify-content:center;">
                     <button class="btn-icon" onclick="JMH_edit('${x.id}')" title="Edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 013 3L12 15l-4 1 1-4z"/></svg></button>
                     <button class="btn-icon danger" onclick="JMH_hapus(this.dataset.id, this.dataset.nama)" data-id="${x.id}" data-nama="${escHtml(x.nama)}" title="Hapus"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg></button>
@@ -11083,7 +11335,29 @@ async function renderJamaahEntry() {
   }
 
   window.JMH_tambah = () => openJamaahModal(null);
-  window.JMH_edit = (id) => openJamaahModal(list.find(x => x.id === id));
+  window.JMH_edit = (id) => {
+    const row = list.find(x => x.id === id);
+    if (!row) return;
+    // Baris virtual (data generus dari menu Data Santri) id-nya bukan UUID asli, jadi
+    // tidak bisa lewat modal Edit Jamaah — arahkan ke edit data generusnya.
+    if (row._virtual) { window.JMH_editSantri(row.santri_id); return; }
+    openJamaahModal(row);
+  };
+
+  // Edit generus yang datanya BUKAN diinput dari menu Data Jamaah (lewat Data Santri /
+  // Kelola Kelas Generus / Import Excel) — barisnya di sini cuma "baris bayangan", sumber
+  // datanya tetap tabel santri. Jadi modal yang dibuka modal "Edit Data Generus" yang sama
+  // dengan di Kelola Kelas Generus, lalu tabel Data Jamaah di-refresh supaya perubahannya
+  // langsung kelihatan (nama, tgl lahir, L/P, No. HP, tingkatan, nama ortu, NIS).
+  window.JMH_editSantri = (santriId) => {
+    const s = santriKlp.find(x => x.id === santriId);
+    if (!s) { showToast('Data generus tidak ditemukan — muat ulang halaman lalu coba lagi', true); return; }
+    openAddSantriModal(s.kelas_id || null, s, async () => {
+      App.cache.allSantri = null;
+      await refreshJamaahData();
+      render();
+    });
+  };
 
   window.JMH_tautkanSantriAda = async (jamaahId, santriId) => {
     const jm = list.find(x => x.id === jamaahId);
@@ -18586,8 +18860,9 @@ async function renderRekapDesa() {
     const pctHadir = totalSlot > 0 ? Math.round(totalH/totalSlot*100) : null;
     const pctMateri = materiTarget > 0 ? Math.round(materiTercapai/materiTarget*100) : null;
 
-    // Jumlah generus per tingkatan
-    const santriKlp = allSantri.filter(s => s.kelas?.kelompok_id === klpId);
+    // Jumlah generus per tingkatan — definisi anggota tunggal (sadar kelas gabungan &
+    // santri yang belum masuk kelas), sama dengan Dashboard/Data Generus.
+    const santriKlp = santriMilikKelompok(klpId, allSantri);
     const TINGKATAN_LIST = ['caberawit','pra_remaja','remaja','pra_nikah'];
     const generus = {};
     TINGKATAN_LIST.forEach(t => { generus[t] = {L:0, P:0}; });
@@ -19191,7 +19466,8 @@ async function renderRekapDaerah() {
     });
     const pctHadir = totalSlot > 0 ? Math.round(totalH/totalSlot*100) : null;
     const pctMateri = materiTarget > 0 ? Math.round(materiTercapai/materiTarget*100) : null;
-    const santriKlp = allSantri.filter(s => s.kelas?.kelompok_id === klpId);
+    // Definisi anggota tunggal (sadar kelas gabungan & santri belum masuk kelas).
+    const santriKlp = santriMilikKelompok(klpId, allSantri);
     const generus = {};
     TINGKATAN_LIST.forEach(t => { generus[t] = {L:0, P:0}; });
     santriKlp.forEach(s => {
@@ -20852,6 +21128,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     App.user = session;
     App.realUser = session; // identitas asli — jangan pernah diubah oleh impersonasi akses lintas
     if (!session.no_hp) showWajibNoHpModal(); else showShell();
+    // Kalau sesi ini hasil "Masuk sebagai" (admin meminjam akun user), banner pengingat +
+    // tombol "Kembali ke akun saya" harus tetap tampil setelah refresh/tutup-buka PWA.
+    tampilkanBannerImpersonasi();
   } else {
     showLogin();
   }
