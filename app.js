@@ -7022,6 +7022,14 @@ async function renderDataBK() {
 
   const nowMonth = currentMonthName();
   let selectedBulan = nowMonth;
+  // Status tombol "Detail Nama per Kelas" — disimpan di luar render() supaya panelnya
+  // tetap terbuka saat user ganti bulan (isi panel langsung ikut data bulan baru).
+  let detailTerbuka = false;
+  // Catatan halaman (penjelasan aturan BK + peringatan data) disembunyikan di balik
+  // tombol "Catatan" supaya tampilan tidak penuh kotak warna. Isinya tetap lengkap.
+  let catatanTerbuka = false;
+  let catatanItems = [];   // disusun ulang setiap render()
+  let catatanPenting = 0;  // jumlah catatan yang perlu tindakan (badge di tombol)
 
   // Load data per kelompok
   const bkData = {}; // klpId → [{santri, kelas, pct, h, total}]
@@ -7097,6 +7105,119 @@ async function renderDataBK() {
 
   await loadBKData(selectedBulan);
 
+  // ── Detail nama generus per kelas (tombol "Detail Nama per Kelas") ─────────
+  // Dipakai role kelompok, desa, dan daerah. Urutan tampilan:
+  //   1) difilter/dikelompokkan per kelas dulu (Caberawit → Pra Nikah, "Belum Masuk
+  //      Kelas" ditaruh paling bawah),
+  //   2) di dalam tiap kelas diurutkan berdasarkan nama generus (A-Z),
+  //   3) nama orang tua ikut ditampilkan — satu saja dari field `nama_ortu`
+  //      (berisi nama ayah atau ibu). Kalau kosong, diberi keterangan
+  //      "Belum ada data orang tua" supaya jelas mana yang datanya perlu dilengkapi.
+  function namaOrtuHtml(santri) {
+    const ortu = (santri && santri.nama_ortu ? santri.nama_ortu : '').trim();
+    if (!ortu) {
+      return '<span style="color:var(--ink-soft); font-style:italic; font-size:11.5px;">Belum ada data orang tua</span>';
+    }
+    return escHtml(toTitleCase(ortu));
+  }
+
+  // Render satu daftar BK menjadi tabel per kelas (filter kelas → urut nama).
+  function detailKelasHtml(list) {
+    const byKelas = {};
+    list.forEach(d => {
+      const kn = d.kelasNama || 'Belum Masuk Kelas';
+      (byKelas[kn] ||= []).push(d);
+    });
+    const urutKelas = Object.keys(byKelas).sort((a, b) => {
+      const aBelum = a === 'Belum Masuk Kelas';
+      const bBelum = b === 'Belum Masuk Kelas';
+      if (aBelum !== bBelum) return aBelum ? 1 : -1;
+      return getKelasOrder(a) - getKelasOrder(b) || a.localeCompare(b);
+    });
+    return urutKelas.map(kelasNama => {
+      const rows = byKelas[kelasNama].slice()
+        .sort((a, b) => ((a.santri && a.santri.nama) || '').localeCompare((b.santri && b.santri.nama) || ''));
+      return `
+        <div style="margin-bottom:10px;">
+          <div style="font-size:11.5px; font-weight:800; color:var(--green); text-transform:uppercase; letter-spacing:.03em; padding:4px 0 3px; border-bottom:1.5px solid var(--line);">
+            ${escHtml(kelasNama)}
+            <span style="color:var(--ink-soft); font-weight:600; text-transform:none;">(${rows.length} generus)</span>
+          </div>
+          <div class="table-wrap"><table style="width:100%; border-collapse:collapse; min-width:420px;">
+            <thead><tr>
+              <th style="padding:5px 6px; font-size:11px; color:#fff; width:34px; text-align:center;">No</th>
+              <th style="padding:5px 8px; font-size:11px; color:#fff; text-align:left;">Nama Generus</th>
+              <th style="padding:5px 6px; font-size:11px; color:#fff; width:46px; text-align:center;">L/P</th>
+              <th style="padding:5px 8px; font-size:11px; color:#fff; text-align:left;">Nama Orang Tua</th>
+            </tr></thead>
+            <tbody>
+              ${rows.map((d, i) => {
+                const s = d.santri || {};
+                return `<tr style="border-bottom:1px solid var(--line);">
+                  <td style="padding:4px 6px; font-size:12px; text-align:center;">${i + 1}</td>
+                  <td style="padding:4px 8px; font-size:12.5px; font-weight:600; color:#111;">${escHtml(s.nama || '')}</td>
+                  <td style="padding:4px 6px; font-size:11.5px; text-align:center; font-weight:700; color:${s.jenis_kel === 'L' ? '#1a6b3a' : '#a6483b'};">${escHtml(s.jenis_kel || '-')}</td>
+                  <td style="padding:4px 8px; font-size:12px; color:#111;">${namaOrtuHtml(s)}</td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table></div>
+        </div>`;
+    }).join('');
+  }
+
+  // Isi panel detail: satu kartu per kelompok (urut nama kelompok), tiap kartu
+  // dipecah per kelas. Kelompok tanpa generus BK tidak ditampilkan.
+  function detailSemuaKelompokHtml() {
+    const klpUrut = kelompokList.slice().sort((a, b) => (a.nama || '').localeCompare(b.nama || ''));
+    const cards = klpUrut.map(k => {
+      const list = bkData[k.id] || [];
+      if (!list.length) return '';
+      const desaNama = (k.desa && k.desa.nama) || DESA_NAMA_MAP[k.desa_id] || k.desa_id || '';
+      const jmlKelas = new Set(list.map(d => d.kelasNama || 'Belum Masuk Kelas')).size;
+      const belumOrtu = list.filter(d => !((d.santri && d.santri.nama_ortu) || '').trim()).length;
+      return `<div class="card" style="margin-bottom:12px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+          <div class="fw-bold" style="font-size:13.5px; color:var(--green);">🏘️ ${escHtml(k.nama)}</div>
+          <div style="font-size:11.5px; color:var(--ink-soft); font-weight:700;">
+            ${desaNama ? escHtml(desaNama) + ' · ' : ''}${list.length} generus BK · ${jmlKelas} kelas
+            ${belumOrtu ? `<span style="color:var(--rose);">· ⚠ ${belumOrtu} belum ada data ortu</span>` : ''}
+          </div>
+        </div>
+        ${detailKelasHtml(list)}
+      </div>`;
+    }).filter(Boolean);
+    if (!cards.length) {
+      return `<div class="card" style="text-align:center; padding:24px;">
+        <div style="font-size:24px; margin-bottom:8px;">✅</div>
+        <div style="font-size:14px; color:var(--green); font-weight:700;">Tidak ada generus BK di bulan ${escHtml(selectedBulan)}.</div>
+      </div>`;
+    }
+    return cards.join('');
+  }
+
+  // Label tombol Catatan (badge angka = jumlah catatan yang perlu tindakan).
+  function labelCatatanBtn() {
+    if (catatanTerbuka) return '✕ Tutup Catatan';
+    return 'ℹ️ Catatan' + (catatanPenting
+      ? ` <span class="badge badge-rose" style="margin-left:4px;">${catatanPenting}</span>`
+      : '');
+  }
+
+  // Isi panel Catatan & panel Detail Nama — dipakai baik oleh render() maupun oleh
+  // handler tombolnya, supaya markup-nya tidak dobel.
+  function catatanPanelHtml() {
+    return catatanItems.join('');
+  }
+
+  function detailPanelHtml() {
+    return `<div style="font-size:11.5px; color:var(--ink-soft); font-weight:600; margin-bottom:8px; line-height:1.5;">
+        👁️ Rincian per kelompok → per kelas → diurutkan berdasarkan nama generus. Nama orang tua
+        diambil dari salah satu ayah/ibu; baris bertanda <i>Belum ada data orang tua</i> berarti datanya belum diisi.
+      </div>
+      ${detailSemuaKelompokHtml()}`;
+  }
+
   function render() {
     const bulanChips = `
       <div style="margin-bottom:6px;">
@@ -7136,6 +7257,17 @@ async function renderDataBK() {
 
     const scopeLabel = isKelompok ? (kelompokMap[u.kelompok_id]?.nama||'') : isDesa ? (DESA_NAMA_MAP[u.desa_id]||'Desa') : 'Daerah Sidoarjo Utara';
 
+    // ── Catatan halaman ─────────────────────────────────────────────────────
+    // Semua penjelasan aturan & peringatan data dikumpulkan di sini, lalu hanya
+    // ditampilkan saat tombol "Catatan" dibuka — tampilan utama jadi lebih rapi.
+    catatanItems = [
+      `<div style="background:var(--green-soft); border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:12px; color:var(--green); line-height:1.6;">
+        ℹ️ Persentase dihitung dari jumlah pertemuan yang <b>sudah dilaksanakan</b> bulan ini (kolom "Pertemuan KBM"), bukan dari target sebulan penuh. Kalau bulan berjalan baru mulai dan pertemuannya masih sedikit, angka persentase belum tentu mencerminkan pola kehadiran sebenarnya — perhatikan juga kolom "Pertemuan KBM" sebelum menyimpulkan.
+        <div style="margin-top:6px;">Kategori BK: kehadiran di bawah 50% · kelas tanpa pertemuan &amp; generus belum masuk kelas → otomatis masuk BK.</div>
+      </div>`,
+    ];
+    catatanPenting = 0;
+
     let contentHtml = '';
 
     if (isKelompok) {
@@ -7149,16 +7281,14 @@ async function renderDataBK() {
       });
 
       const adaPertemuanKlp = !!pertemuanCount[u.kelompok_id];
-      const bannerTanpaPertemuan = (!adaPertemuanKlp && myBK.length) ? `
-        <div class="card" style="border-left:4px solid var(--rose); background:#fdeaea; margin-bottom:12px; padding:10px 14px;">
-          <div style="font-size:12.5px; color:var(--rose); font-weight:700; line-height:1.45;">
-            ⚠️ Belum ada pertemuan KBM di kelompok ini bulan ${escHtml(selectedBulan)}.
-            Sesuai aturan, seluruh generus yang sudah punya kelas otomatis masuk kategori BK
-            (generus yang belum masuk kelas juga masuk BK lewat kartu tersendiri di bawah).
-          </div>
-        </div>` : '';
+      if (!adaPertemuanKlp && myBK.length) {
+        catatanPenting++;
+        catatanItems.push(`<div style="background:#fdeaea; border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:12px; color:var(--rose); line-height:1.6;">
+          ⚠️ Belum ada pertemuan KBM di kelompok ini bulan ${escHtml(selectedBulan)}. Sesuai aturan, seluruh generus yang sudah punya kelas otomatis masuk kategori BK (generus yang belum masuk kelas juga masuk BK lewat kartu tersendiri di bawah).
+        </div>`);
+      }
 
-      contentHtml = bannerTanpaPertemuan + (Object.entries(byKelas).length ? Object.entries(byKelas).map(([kelasNama, list]) => {
+      contentHtml = (Object.entries(byKelas).length ? Object.entries(byKelas).map(([kelasNama, list]) => {
         // Kelas yang sama sekali belum punya pertemuan → semua generusnya BK, tanpa perlu cek absensi.
         // "Belum Masuk Kelas" = kelompok generus tanpa kelas sama sekali → selalu BK.
         const kartuTanpaKelas = list.every(d => d.tanpaKelas);
@@ -7253,26 +7383,40 @@ async function renderDataBK() {
       }).join('');
     }
 
+    // Peringatan tambahan (level desa/daerah): kelas tanpa pertemuan & generus tanpa kelas.
+    if (totalTanpaPertemuan) {
+      catatanPenting++;
+      catatanItems.push(`<div style="background:#fdeaea; border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:12px; color:var(--rose); line-height:1.6;">
+        ⚠️ <b>${totalTanpaPertemuan} generus</b> masuk BK karena kelasnya <b>belum punya pertemuan sama sekali</b> di bulan ${escHtml(selectedBulan)} (ditandai "belum ada KBM"). Seluruh generus di kelas itu otomatis masuk kategori BK sesuai aturan.
+      </div>`);
+    }
+    if (totalTanpaKelas) {
+      catatanPenting++;
+      catatanItems.push(`<div style="background:#fdf3dd; border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:12px; color:#8a6a24; line-height:1.6;">
+        🗂️ <b>${totalTanpaKelas} generus</b> <b>belum masuk kelas</b> sama sekali (ditandai "belum masuk kelas"), jadi tidak punya KBM yang bisa diikuti dan otomatis masuk kategori BK. Tempatkan mereka ke kelas lewat menu Kelola Kelas agar kehadirannya bisa dinilai.
+      </div>`);
+    }
+
     main.innerHTML = `
       <div class="page-header">
         <div>
           <h1 class="page-title">Data BK</h1>
           <p style="font-size:14px; font-weight:600; color:#111; margin:4px 0 0;">${escHtml(scopeLabel)} · Bulan ${selectedBulan} · TA ${getTahunAjaran()}</p>
-          <p style="font-size:12px; color:var(--ink-soft); margin-top:2px;">Kehadiran di bawah 50% · kelas tanpa pertemuan & generus belum masuk kelas → masuk BK</p>
         </div>
       </div>
 
-      <div style="background:var(--green-soft); border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:12px; color:var(--green); line-height:1.6;">
-        ℹ️ Persentase dihitung dari jumlah pertemuan yang <b>sudah dilaksanakan</b> bulan ini (kolom "Pertemuan KBM"), bukan dari target sebulan penuh. Kalau bulan berjalan baru mulai dan pertemuannya masih sedikit, angka persentase belum tentu mencerminkan pola kehadiran sebenarnya — perhatikan juga kolom "Pertemuan KBM" sebelum menyimpulkan.
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+        <button class="btn btn-outline btn-sm" onclick="BK_toggleCatatan(this)">${labelCatatanBtn()}</button>
+        <button class="btn btn-danger btn-sm" onclick="BK_toggleDetailNama(this)">${detailTerbuka ? '✕ Sembunyikan Detail Nama' : '👁️ Detail Nama per Kelas'}</button>
       </div>
-      ${totalTanpaPertemuan ? `
-      <div style="background:#fdeaea; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:12px; color:var(--rose); line-height:1.6;">
-        ⚠️ <b>${totalTanpaPertemuan} generus</b> masuk BK karena kelasnya <b>belum punya pertemuan sama sekali</b> di bulan ${escHtml(selectedBulan)} (ditandai "belum ada KBM"). Seluruh generus di kelas itu otomatis masuk kategori BK sesuai aturan.
-      </div>` : ''}
-      ${totalTanpaKelas ? `
-      <div style="background:#fdf3dd; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:12px; color:#8a6a24; line-height:1.6;">
-        🗂️ <b>${totalTanpaKelas} generus</b> <b>belum masuk kelas</b> sama sekali (ditandai "belum masuk kelas"), jadi tidak punya KBM yang bisa diikuti dan otomatis masuk kategori BK. Tempatkan mereka ke kelas lewat menu Kelola Kelas agar kehadirannya bisa dinilai.
-      </div>` : ''}
+
+      <div id="bkCatatanPanel" style="display:${catatanTerbuka ? 'block' : 'none'}; margin-bottom:14px;">
+        ${catatanTerbuka ? catatanPanelHtml() : ''}
+      </div>
+
+      <div id="bkDetailPanel" style="display:${detailTerbuka ? 'block' : 'none'}; margin-bottom:16px;">
+        ${detailTerbuka ? detailPanelHtml() : ''}
+      </div>
 
       <div class="stat-grid" style="margin-bottom:16px;">
         <div class="stat-card"><div class="stat-num" style="color:var(--rose);">${totalAll}</div><div class="stat-label">Total BK</div></div>
@@ -7293,6 +7437,31 @@ async function renderDataBK() {
     row.style.display = buka ? 'table-row' : 'none';
     const arrow = el.querySelector('svg');
     if (arrow) arrow.style.transform = buka ? 'rotate(180deg)' : 'rotate(0deg)';
+  };
+
+  // Buka/tutup panel "Detail Nama per Kelas" — isi panel dibangun saat dibuka saja
+  // (hemat render awal), dan status detailTerbuka dipakai ulang oleh render() supaya
+  // panel tetap terbuka ketika user ganti bulan.
+  window.BK_toggleDetailNama = (el) => {
+    detailTerbuka = !detailTerbuka;
+    const panel = document.getElementById('bkDetailPanel');
+    if (panel) {
+      panel.innerHTML = detailTerbuka ? detailPanelHtml() : '';
+      panel.style.display = detailTerbuka ? 'block' : 'none';
+    }
+    if (el) el.textContent = detailTerbuka ? '✕ Sembunyikan Detail Nama' : '👁️ Detail Nama per Kelas';
+  };
+
+  // Buka/tutup panel "Catatan" (penjelasan aturan BK + peringatan data). Statusnya
+  // disimpan di catatanTerbuka supaya tetap terbuka saat user ganti bulan.
+  window.BK_toggleCatatan = (el) => {
+    catatanTerbuka = !catatanTerbuka;
+    const panel = document.getElementById('bkCatatanPanel');
+    if (panel) {
+      panel.innerHTML = catatanTerbuka ? catatanPanelHtml() : '';
+      panel.style.display = catatanTerbuka ? 'block' : 'none';
+    }
+    if (el) el.innerHTML = labelCatatanBtn();
   };
 
   window.BK_setBulan = async (b) => {
@@ -7584,6 +7753,11 @@ async function renderSarpras() {
     await SB.settings.set('sarpras_master_items', JSON.stringify(list));
   }
 
+  // Daftar item master dipakai di 3 tempat: seeding kelompok baru, tombol "Lengkapi
+  // item master" di rekap admin, dan tampilan cadangan utk kelompok yang belum punya
+  // baris sama sekali. Ambil sekali per buka halaman biar tidak bolak-balik settings.
+  const masterItems = await getMasterItems();
+
   main.innerHTML = '<div style="padding:40px; text-align:center;"><div class="spinner dark"></div></div>';
 
   // Load data
@@ -7600,15 +7774,16 @@ async function renderSarpras() {
     // (admin & PJP Kelompok). Role read-only (kelompok/wali_kbm) tidak boleh
     // memicu penulisan data hanya karena membuka halaman ini.
     if (canEdit && !allData.length) {
-      const masterItems = await getMasterItems();
       const batch = masterItems.map(item => ({
         kelompok_id: u.kelompok_id, nama_item: item.toUpperCase(),
         status: null, kondisi: null, keterangan: null, dibuat_oleh: u.id,
       }));
       for (const b of batch) {
-        const r = await SB.sarpras.insert(b);
-        if (r?.[0]) allData.push(r[0]); else allData.push({...b, id:'tmp_'+Date.now()+Math.random()});
+        try { await SB.sarpras.insert(b); } catch(e) {}
       }
+      // Ambil ulang dari server. `insert()` mengembalikan payload tanpa id kalau baris
+      // sudah ada (409), dan id palsu bikin tombol edit/hapus menembak id yang salah.
+      allData = await SB.sarpras.getByKelompok(u.kelompok_id) || [];
     }
   }
 
@@ -7616,7 +7791,16 @@ async function renderSarpras() {
     if (isRekap) { renderRekap(); return; }
     // === PJP Kelompok view ===
     const klpNama = kelompokMap[u.kelompok_id]?.nama || u.kelompok_id;
-    const rows = allData.map((d, i) => {
+    // Kelompok yang belum punya satu baris pun di tabel `sarpras` tetap ditampilkan
+    // daftar item master-nya (status kosong). Dulu halamannya kosong total kalau
+    // user-nya read-only: seeding otomatis cuma jalan untuk PJP/admin, sedangkan
+    // role `kelompok` & `wali_kbm` tidak boleh menulis — jadi tidak ada yang pernah
+    // membuatkan barisnya (kasus Tundungan 1 yang tidak punya akun PJP).
+    const pakaiMasterSaja = !allData.length;
+    const rowsData = pakaiMasterSaja
+      ? masterItems.map(nama => ({ id: null, nama_item: String(nama || '').toUpperCase(), status: null, kondisi: null, keterangan: null }))
+      : allData;
+    const rows = rowsData.map((d, i) => {
       const stIcon = d.status === 'Ada' ? '✅' : d.status === 'Tidak Ada' ? '❌' : '—';
       const stColor = d.status === 'Ada' ? 'var(--green)' : d.status === 'Tidak Ada' ? 'var(--rose)' : 'var(--ink-soft)';
       const kdIcon = d.kondisi === 'Baik' ? '🟢' : d.kondisi === 'Rusak' ? '🔴' : '';
@@ -7627,7 +7811,7 @@ async function renderSarpras() {
         <td style="padding:7px 8px; text-align:center; font-size:12px; font-weight:700; color:${stColor};">${stIcon} ${escHtml(d.status||'—')}</td>
         <td style="padding:7px 8px; text-align:center; font-size:12px; font-weight:700; color:${kdColor};">${kdIcon} ${escHtml(d.kondisi||'—')}</td>
         <td style="padding:7px 8px; font-size:12px; color:#111;">${escHtml(d.keterangan||'')}</td>
-        ${canEdit ? `<td style="padding:7px 4px; text-align:center;">
+        ${canEdit && d.id ? `<td style="padding:7px 4px; text-align:center;">
           <div style="display:flex; gap:3px; justify-content:center;">
             <button class="btn-icon" onclick="SP_edit('${d.id}')" title="Edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 013 3L12 15l-4 1 1-4z"/></svg></button>
             <button class="btn-icon danger" onclick="SP_hapus('${d.id}')" title="Hapus"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg></button>
@@ -7645,10 +7829,11 @@ async function renderSarpras() {
       <div class="page-header">
         <div>
           <h1 class="page-title">Data Sarana Prasarana</h1>
-          <p style="font-size:14px; font-weight:600; color:#111; margin:4px 0 0;">${escHtml(klpNama)} · ${allData.length} item</p>
+          <p style="font-size:14px; font-weight:600; color:#111; margin:4px 0 0;">${escHtml(klpNama)} · ${rowsData.length} item${pakaiMasterSaja ? ' (item master)' : ''}</p>
         </div>
         ${canEdit ? '<button class="btn btn-green" onclick="SP_tambah()">+ Tambah Item</button>' : ''}
       </div>
+      ${pakaiMasterSaja ? '<div class="card" style="margin-bottom:12px;"><p style="margin:0; font-size:12.5px; color:var(--ink-soft);">Belum ada data sarpras yang tersimpan untuk kelompok ini. Item di bawah diambil dari daftar master, status &amp; kondisinya masih kosong.</p></div>' : ''}
       <div class="stat-grid" style="margin-bottom:16px;">
         <div class="stat-card"><div class="stat-num" style="color:var(--green);">${adaCount}</div><div class="stat-label">Ada</div></div>
         <div class="stat-card"><div class="stat-num" style="color:var(--rose);">${tidakAdaCount}</div><div class="stat-label">Tidak Ada</div></div>
@@ -7663,7 +7848,7 @@ async function renderSarpras() {
             <th style="color:#fff; padding:7px 8px; font-size:11px; text-align:center;">Status</th>
             <th style="color:#fff; padding:7px 8px; font-size:11px; text-align:center;">Kondisi</th>
             <th style="color:#fff; padding:7px 8px; font-size:11px; text-align:left;">Keterangan</th>
-            ${canEdit ? '<th style="color:#fff; padding:7px 4px; font-size:11px; width:60px;">Aksi</th>' : ''}
+            ${canEdit && !pakaiMasterSaja ? '<th style="color:#fff; padding:7px 4px; font-size:11px; width:60px;">Aksi</th>' : ''}
           </tr></thead>
           <tbody>${rows}</tbody>
         </table></div>
@@ -7710,6 +7895,32 @@ async function renderSarpras() {
     const kelompokScopeSarpras = isDesa
       ? (App.cache.kelompok||[]).filter(k => k.desa_id === u.desa_id)
       : (App.cache.kelompok||[]);
+
+    // Kelompok yang sama sekali belum punya baris `sarpras`. Seeding normal cuma
+    // jalan saat PJP kelompoknya membuka halaman ini, jadi kelompok tanpa akun PJP
+    // (mis. Tundungan 1) tidak pernah dapat item master dan tampil 0 item di rekap.
+    const kelompokKosong = kelompokScopeSarpras.filter(k => !allData.some(d => d.kelompok_id === k.id));
+    window.SP_lengkapiMaster = async () => {
+      if (!kelompokKosong.length) { showToast('Semua kelompok sudah punya item master'); return; }
+      if (!confirm(`Buat ${masterItems.length} item master untuk ${kelompokKosong.length} kelompok yang masih kosong?`)) return;
+      const btn = document.getElementById('spLengkapiMasterBtn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Melengkapi...'; }
+      let ditambah = 0, gagal = 0;
+      for (const k of kelompokKosong) {
+        for (const m of masterItems) {
+          const nama = String(m || '').trim().toUpperCase();
+          if (!nama) continue;
+          try {
+            const r = await SB.sarpras.insert({ kelompok_id: k.id, nama_item: nama, status: null, kondisi: null, keterangan: null, dibuat_oleh: u.id });
+            // insert() balikin [data] tanpa id kalau kena 409 (baris sudah ada) — jangan
+            // dimasukkan ke allData supaya tombol edit tidak memakai id kosong.
+            if (r && r[0] && r[0].id) { allData.push(r[0]); ditambah++; }
+          } catch(e) { gagal++; }
+        }
+      }
+      showToast(gagal ? `${ditambah} item dibuat, ${gagal} gagal` : `${ditambah} item master dibuat`, !!gagal);
+      render();
+    };
     window.SP_lihatDetailKelompok = (kelompokId) => {
       const klp = kelompokMap[kelompokId];
       const items = allData.filter(d => d.kelompok_id === kelompokId).sort((a,b) => (a.nama_item||'').localeCompare(b.nama_item||''));
@@ -7790,7 +8001,10 @@ async function renderSarpras() {
           <h1 class="page-title">Rekap Sarana Prasarana</h1>
           <p style="font-size:14px; font-weight:600; color:#111; margin:4px 0 0;">${escHtml(scopeLabel)} · ${klpDiisi}/${totalKlp} kelompok sudah mengisi</p>
         </div>
-        ${isAdmin ? '<button class="btn btn-green" onclick="SP_tambahMaster()">+ Tambah Item Sarpras</button>' : ''}
+        ${isAdmin ? `<div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
+          ${kelompokKosong.length ? `<button class="btn btn-outline" id="spLengkapiMasterBtn" onclick="SP_lengkapiMaster()">Lengkapi item master (${kelompokKosong.length} kelompok kosong)</button>` : ''}
+          <button class="btn btn-green" onclick="SP_tambahMaster()">+ Tambah Item Sarpras</button>
+        </div>` : ''}
       </div>
       <div class="stat-grid" style="margin-bottom:16px;">
         <div class="stat-card"><div class="stat-num">${allData.length}</div><div class="stat-label">Total Item</div></div>
