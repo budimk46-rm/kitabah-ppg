@@ -7022,9 +7022,12 @@ async function renderDataBK() {
 
   const nowMonth = currentMonthName();
   let selectedBulan = nowMonth;
-  // Status tombol "Detail Nama per Kelas" — disimpan di luar render() supaya panelnya
-  // tetap terbuka saat user ganti bulan (isi panel langsung ikut data bulan baru).
-  let detailTerbuka = false;
+  // Status panel "Detail Nama" PER KELOMPOK (klpId → true/false).
+  //   • role kelompok  : satu tombol di atas, isinya kelompok sendiri
+  //   • desa/daerah/admin: tombol "Detail" di tiap baris kelompok — rincian nama
+  //     per kelas hanya dibuka untuk kelompok yang dipilih, bukan semua sekaligus.
+  // Disimpan di luar render() supaya tetap terbuka saat user ganti bulan.
+  const detailTerbukaKlp = {};
   // Catatan halaman (penjelasan aturan BK + peringatan data) disembunyikan di balik
   // tombol "Catatan" supaya tampilan tidak penuh kotak warna. Isinya tetap lengkap.
   let catatanTerbuka = false;
@@ -7166,34 +7169,33 @@ async function renderDataBK() {
     }).join('');
   }
 
-  // Isi panel detail: satu kartu per kelompok (urut nama kelompok), tiap kartu
-  // dipecah per kelas. Kelompok tanpa generus BK tidak ditampilkan.
-  function detailSemuaKelompokHtml() {
-    const klpUrut = kelompokList.slice().sort((a, b) => (a.nama || '').localeCompare(b.nama || ''));
-    const cards = klpUrut.map(k => {
-      const list = bkData[k.id] || [];
-      if (!list.length) return '';
-      const desaNama = (k.desa && k.desa.nama) || DESA_NAMA_MAP[k.desa_id] || k.desa_id || '';
-      const jmlKelas = new Set(list.map(d => d.kelasNama || 'Belum Masuk Kelas')).size;
-      const belumOrtu = list.filter(d => !((d.santri && d.santri.nama_ortu) || '').trim()).length;
-      return `<div class="card" style="margin-bottom:12px;">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-          <div class="fw-bold" style="font-size:13.5px; color:var(--green);">🏘️ ${escHtml(k.nama)}</div>
-          <div style="font-size:11.5px; color:var(--ink-soft); font-weight:700;">
-            ${desaNama ? escHtml(desaNama) + ' · ' : ''}${list.length} generus BK · ${jmlKelas} kelas
-            ${belumOrtu ? `<span style="color:var(--rose);">· ⚠ ${belumOrtu} belum ada data ortu</span>` : ''}
-          </div>
-        </div>
-        ${detailKelasHtml(list)}
-      </div>`;
-    }).filter(Boolean);
-    if (!cards.length) {
-      return `<div class="card" style="text-align:center; padding:24px;">
-        <div style="font-size:24px; margin-bottom:8px;">✅</div>
-        <div style="font-size:14px; color:var(--green); font-weight:700;">Tidak ada generus BK di bulan ${escHtml(selectedBulan)}.</div>
+  // Info ringkas satu kelompok untuk header panel detail.
+  function detailInfoKlpHtml(klpId) {
+    const list = bkData[klpId] || [];
+    const jmlKelas = new Set(list.map(d => d.kelasNama || 'Belum Masuk Kelas')).size;
+    const belumOrtu = list.filter(d => !((d.santri && d.santri.nama_ortu) || '').trim()).length;
+    return `${list.length} generus BK · ${jmlKelas} kelas`
+      + (belumOrtu ? ` · <span style="color:var(--rose);">⚠ ${belumOrtu} belum ada data ortu</span>` : '');
+  }
+
+  // Label tombol "Detail" pada tiap baris kelompok (desa/daerah/admin).
+  function labelDetailKlpBtn(klpId) {
+    return detailTerbukaKlp[klpId] ? '✕ Tutup' : '👁️ Detail';
+  }
+
+  // Isi rincian SATU kelompok saja (tanpa kartu pembungkus): dipecah per kelas,
+  // tiap kelas urut nama generus. Dipakai tombol global (role kelompok) maupun
+  // tombol per baris (desa/daerah/admin).
+  function detailKelompokHtml(klpId) {
+    const list = bkData[klpId] || [];
+    if (!list.length) {
+      return `<div style="text-align:center; padding:16px;">
+        <div style="font-size:20px; margin-bottom:6px;">✅</div>
+        <div style="font-size:13px; color:var(--green); font-weight:700;">Tidak ada generus BK di kelompok ini bulan ${escHtml(selectedBulan)}.</div>
       </div>`;
     }
-    return cards.join('');
+    return `<div style="font-size:11.5px; color:var(--ink-soft); font-weight:700; margin-bottom:8px;">${detailInfoKlpHtml(klpId)}</div>
+      ${detailKelasHtml(list)}`;
   }
 
   // Label tombol Catatan (badge angka = jumlah catatan yang perlu tindakan).
@@ -7211,11 +7213,18 @@ async function renderDataBK() {
   }
 
   function detailPanelHtml() {
-    return `<div style="font-size:11.5px; color:var(--ink-soft); font-weight:600; margin-bottom:8px; line-height:1.5;">
-        👁️ Rincian per kelompok → per kelas → diurutkan berdasarkan nama generus. Nama orang tua
-        diambil dari salah satu ayah/ibu; baris bertanda <i>Belum ada data orang tua</i> berarti datanya belum diisi.
-      </div>
-      ${detailSemuaKelompokHtml()}`;
+    const klp = kelompokMap[u.kelompok_id];
+    return `<div class="card" style="margin-bottom:12px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+          <div class="fw-bold" style="font-size:13.5px; color:var(--green);">🏘️ ${escHtml(klp ? klp.nama : '')}</div>
+          <div style="font-size:11.5px; color:var(--ink-soft); font-weight:700;">${detailInfoKlpHtml(u.kelompok_id)}</div>
+        </div>
+        <div style="font-size:11.5px; color:var(--ink-soft); font-weight:600; margin-bottom:8px; line-height:1.5;">
+          👁️ Rincian per kelas → diurutkan berdasarkan nama generus. Nama orang tua diambil dari salah satu ayah/ibu;
+          baris bertanda <i>Belum ada data orang tua</i> berarti datanya belum diisi.
+        </div>
+        ${detailKelompokHtml(u.kelompok_id)}
+      </div>`;
   }
 
   function render() {
@@ -7266,6 +7275,13 @@ async function renderDataBK() {
         <div style="margin-top:6px;">Kategori BK: kehadiran di bawah 50% · kelas tanpa pertemuan &amp; generus belum masuk kelas → otomatis masuk BK.</div>
       </div>`,
     ];
+    // Petunjuk letak tombol detail — hanya untuk desa/daerah/admin (level kelompok
+    // sudah punya tombol sendiri di atas, dan rinciannya cuma kelompok itu).
+    if (!isKelompok) {
+      catatanItems.push(`<div style="background:var(--cream-2); border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:12px; color:var(--ink-soft); line-height:1.6;">
+        👁️ Mau lihat nama generus BK per kelas? Klik tombol <b>Detail</b> di baris kelompok yang dituju. Rinciannya hanya dibuka untuk kelompok itu — tidak semua kelompok sekaligus, jadi halaman tetap ringkas.
+      </div>`);
+    }
     catatanPenting = 0;
 
     let contentHtml = '';
@@ -7354,8 +7370,18 @@ async function renderDataBK() {
             <td style="padding:6px 8px; text-align:center; font-size:13px; font-weight:700; color:${kb.length ? 'var(--rose)' : (ptmCount ? 'var(--green)' : 'var(--ink-soft)')};">${kb.length || (ptmCount ? '✅' : '—')}</td>
             <td style="padding:6px 8px; text-align:center; font-size:12px; color:#1a6b3a; font-weight:700;">${kL||'—'}</td>
             <td style="padding:6px 8px; text-align:center; font-size:12px; color:#a6483b; font-weight:700;">${kP||'—'}</td>
+            <td style="padding:6px 8px; text-align:center;">
+              ${kb.length
+                ? `<button class="btn btn-danger btn-sm" style="padding:3px 8px; font-size:11px; line-height:1.4; white-space:nowrap;" onclick="BK_toggleDetailKlp('${k.id}', this)">${labelDetailKlpBtn(k.id)}</button>`
+                : '<span style="color:var(--ink-soft); font-size:12px;">—</span>'}
+            </td>
           </tr>
-          ${detail.length ? `<tr id="${detailId}" style="display:none;"><td colspan="5" style="padding:0; background:var(--cream-2);">
+          ${kb.length ? `<tr id="bkDetKlp_${k.id}" style="display:${detailTerbukaKlp[k.id] ? 'table-row' : 'none'};">
+            <td colspan="6" style="padding:0; background:var(--cream-2); border-bottom:1px solid var(--line);">
+              <div style="padding:10px 16px;">${detailTerbukaKlp[k.id] ? detailKelompokHtml(k.id) : ''}</div>
+            </td>
+          </tr>` : ''}
+          ${detail.length ? `<tr id="${detailId}" style="display:none;"><td colspan="6" style="padding:0; background:var(--cream-2);">
             <div style="padding:8px 16px;">
               ${detail.map(d => `<div style="display:flex; justify-content:space-between; font-size:11.5px; padding:3px 0; color:var(--ink-soft);">
                 <span>${escHtml(d.namaKelas)}</span><span style="font-weight:700;">${d.count}x</span>
@@ -7369,13 +7395,14 @@ async function renderDataBK() {
             <div style="font-weight:800; font-size:14px; color:#fff;">🏘️ ${escHtml(desaNama)}</div>
             <div style="font-size:12px; color:rgba(255,255,255,.8);">${desaBK.length} generus (${desaL}L · ${desaP}P)</div>
           </div>
-          <div class="table-wrap"><table style="width:100%; border-collapse:collapse;">
+          <div class="table-wrap"><table style="width:100%; border-collapse:collapse; min-width:560px;">
             <thead><tr style="background:var(--rose);">
               <th style="padding:6px 10px; text-align:left; font-size:11px; color:#fff;">Kelompok</th>
               <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff;">Pertemuan KBM</th>
               <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff;">BK</th>
               <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff;">L</th>
               <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff;">P</th>
+              <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff; width:78px;">Detail</th>
             </tr></thead>
             <tbody>${rows}</tbody>
           </table></div>
@@ -7407,15 +7434,15 @@ async function renderDataBK() {
 
       <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
         <button class="btn btn-outline btn-sm" onclick="BK_toggleCatatan(this)">${labelCatatanBtn()}</button>
-        <button class="btn btn-danger btn-sm" onclick="BK_toggleDetailNama(this)">${detailTerbuka ? '✕ Sembunyikan Detail Nama' : '👁️ Detail Nama per Kelas'}</button>
+        ${isKelompok ? `<button class="btn btn-danger btn-sm" onclick="BK_toggleDetailNama(this)">${detailTerbukaKlp[u.kelompok_id] ? '✕ Sembunyikan Detail Nama' : '👁️ Detail Nama per Kelas'}</button>` : ''}
       </div>
 
       <div id="bkCatatanPanel" style="display:${catatanTerbuka ? 'block' : 'none'}; margin-bottom:14px;">
         ${catatanTerbuka ? catatanPanelHtml() : ''}
       </div>
 
-      <div id="bkDetailPanel" style="display:${detailTerbuka ? 'block' : 'none'}; margin-bottom:16px;">
-        ${detailTerbuka ? detailPanelHtml() : ''}
+      <div id="bkDetailPanel" style="display:${detailTerbukaKlp[u.kelompok_id] ? 'block' : 'none'}; margin-bottom:16px;">
+        ${detailTerbukaKlp[u.kelompok_id] ? detailPanelHtml() : ''}
       </div>
 
       <div class="stat-grid" style="margin-bottom:16px;">
@@ -7439,17 +7466,32 @@ async function renderDataBK() {
     if (arrow) arrow.style.transform = buka ? 'rotate(180deg)' : 'rotate(0deg)';
   };
 
-  // Buka/tutup panel "Detail Nama per Kelas" — isi panel dibangun saat dibuka saja
-  // (hemat render awal), dan status detailTerbuka dipakai ulang oleh render() supaya
-  // panel tetap terbuka ketika user ganti bulan.
+  // Buka/tutup rincian nama untuk SATU kelompok (tombol "Detail" di baris kelompok,
+  // dipakai level desa/daerah/admin). Isi rincian dibangun saat dibuka saja, dan status
+  // detailTerbukaKlp dipakai ulang oleh render() supaya tetap terbuka saat ganti bulan.
+  window.BK_toggleDetailKlp = (klpId, el) => {
+    const buka = !detailTerbukaKlp[klpId];
+    detailTerbukaKlp[klpId] = buka;
+    const row = document.getElementById('bkDetKlp_' + klpId);
+    if (row) {
+      const box = row.querySelector('div');
+      if (box) box.innerHTML = buka ? detailKelompokHtml(klpId) : '';
+      row.style.display = buka ? 'table-row' : 'none';
+    }
+    if (el) el.textContent = buka ? '✕ Tutup' : '👁️ Detail';
+  };
+
+  // Buka/tutup panel "Detail Nama per Kelas" untuk role kelompok (hanya kelompok sendiri).
   window.BK_toggleDetailNama = (el) => {
-    detailTerbuka = !detailTerbuka;
+    const klpId = u.kelompok_id;
+    const buka = !detailTerbukaKlp[klpId];
+    detailTerbukaKlp[klpId] = buka;
     const panel = document.getElementById('bkDetailPanel');
     if (panel) {
-      panel.innerHTML = detailTerbuka ? detailPanelHtml() : '';
-      panel.style.display = detailTerbuka ? 'block' : 'none';
+      panel.innerHTML = buka ? detailPanelHtml() : '';
+      panel.style.display = buka ? 'block' : 'none';
     }
-    if (el) el.textContent = detailTerbuka ? '✕ Sembunyikan Detail Nama' : '👁️ Detail Nama per Kelas';
+    if (el) el.textContent = buka ? '✕ Sembunyikan Detail Nama' : '👁️ Detail Nama per Kelas';
   };
 
   // Buka/tutup panel "Catatan" (penjelasan aturan BK + peringatan data). Statusnya
