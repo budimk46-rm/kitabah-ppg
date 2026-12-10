@@ -4603,7 +4603,9 @@ async function renderSantri() {
   // ditentukan siapa yang tahun depan PINDAH JENJANG (TK-B→SD 1, SD 6→SMP 1,
   // SMP 3→SMA 1, SMA 3→KULIAH). Kalau kolomnya belum ada di database, kartu ini
   // diganti banner berisi SQL migrasinya (aplikasi tetap jalan normal).
-  const kelasSekolahAktif = await SB.cekKelasSekolah();
+  const kelasSekolahAktif = (typeof SB !== 'undefined' && typeof SB.cekKelasSekolah === 'function')
+    ? await SB.cekKelasSekolah()
+    : false;
   const naikJenjang = {};
   NAIK_JENJANG_SEKOLAH.forEach(b => { naikJenjang[b.key] = []; });
   let belumIsiKelasSekolah = 0;
@@ -21027,7 +21029,9 @@ function openAddSantriModal(kelasId, existingSantri, onSaved, kelompokAsalId) {
   const tingkatanAuto = s?.tgl_lahir ? hitungTingkatan(s.tgl_lahir) : '';
   const tingkatanVal = s?.tingkatan_override ? s.tingkatan : tingkatanAuto;
   // Field Kelas Sekolah cuma muncul kalau kolomnya sudah ada di database (migrasi SQL).
-  const kelasSekolahAktif = !SB.kelasSekolahSiap || SB.kelasSekolahSiap();
+  const kelasSekolahAktif = (typeof SB !== 'undefined' && typeof SB.kelasSekolahSiap === 'function')
+    ? SB.kelasSekolahSiap()
+    : false;
   const kelasSekolahVal = kelasSekolahAktif ? String(s?.kelas_sekolah || '').trim() : '';
 
   el.innerHTML = `<div class="modal modal-lg">
@@ -21444,7 +21448,9 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
     const valid = parsedRows.filter(r => !r._errors.length);
     if (!valid.length) return;
     // Kolom kelas_sekolah cuma dikirim kalau sudah ada di database (migrasi SQL).
-    const kelasSekolahAktifImport = !SB.kelasSekolahSiap || SB.kelasSekolahSiap();
+    const kelasSekolahAktifImport = (typeof SB !== 'undefined' && typeof SB.kelasSekolahSiap === 'function')
+      ? SB.kelasSekolahSiap()
+      : false;
     const btn = document.getElementById('importSaveBtn');
     btn.disabled = true; btn.textContent = 'Menyimpan...';
     let berhasil = 0, gagal = 0;
