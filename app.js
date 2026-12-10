@@ -110,7 +110,16 @@ function hitungUsia(tglLahir) {
 }
 
 // Hitung generus yang akan naik level tahun depan (per 1 Juli tahun depan)
-function hitungNaikLevel(tglLahir) {
+// `kelasSekolah` (opsional) = kolom Kelas Sekolah yang diisi user di Data Santri.
+// Kalau diisi, data REAL ini yang dipakai; kalau kosong, baru ditaksir dari usia.
+function hitungNaikLevel(tglLahir, kelasSekolah) {
+  const dari = normalisasiKelasSekolah(kelasSekolah);
+  const ke = dari ? kelasSekolahTahunDepan(dari) : '';
+  if (dari && ke) {
+    // Cuma kenaikan yang PINDAH JENJANG yang ditonjolkan (TK-B→SD, SD 6→SMP,
+    // SMP 3→SMA, SMA 3→KULIAH). SD 2→SD 3 tetap naik kelas tapi tidak di sini.
+    return NAIK_JENJANG_SEKOLAH.some(b => b.dari === dari) ? dari + ' → ' + ke : null;
+  }
   if (!tglLahir) return null;
   const lahir = new Date(tglLahir);
   const tahunDepan = new Date().getFullYear() + 1;
@@ -124,6 +133,82 @@ function hitungNaikLevel(tglLahir) {
   if (usia === 19) return 'Naik Pra Nikah';
   return null;
 }
+
+/* ══ KELAS SEKOLAH (data REAL, diisi user — bukan prediksi usia) ══════════════
+   Pilihan kelas sekolah mengikuti tingkatan generus:
+     Caberawit  -> TK-A, TK-B, SD 1..6
+     Pra Remaja -> SMP 1..3
+     Remaja     -> SMA 1..3
+     Pra Nikah  -> KULIAH (lulus SMA)
+   Nilainya sengaja memakai sebutan jenjang yang sama dengan JENJANG_ORDER
+   ("SD 1".."SMA 3") supaya nyambung dengan data kelas & raport. */
+const KELAS_SEKOLAH_PER_TINGKATAN = {
+  caberawit:  ['TK-A', 'TK-B', 'SD 1', 'SD 2', 'SD 3', 'SD 4', 'SD 5', 'SD 6'],
+  pra_remaja: ['SMP 1', 'SMP 2', 'SMP 3'],
+  remaja:     ['SMA 1', 'SMA 2', 'SMA 3'],
+  pra_nikah:  ['KULIAH'],
+};
+const SEMUA_KELAS_SEKOLAH = [
+  ...KELAS_SEKOLAH_PER_TINGKATAN.caberawit,
+  ...KELAS_SEKOLAH_PER_TINGKATAN.pra_remaja,
+  ...KELAS_SEKOLAH_PER_TINGKATAN.remaja,
+  'KULIAH',
+];
+
+// Kelas sekolah satu tahun kemudian. Yang MENYEBERANG jenjang inilah yang "pasti"
+// naik sekolah: TK-B -> SD 1, SD 6 -> SMP 1, SMP 3 -> SMA 1, SMA 3 -> KULIAH.
+function kelasSekolahTahunDepan(ks) {
+  const k = String(ks || '').toUpperCase().trim();
+  if (!k || k === 'KULIAH') return '';
+  if (k === 'TK-A') return 'TK-B';
+  if (k === 'TK-B') return 'SD 1';
+  const m = k.match(/^(SD|SMP|SMA)\s*([1-6])$/);
+  if (!m) return '';
+  const jenjang = m[1];
+  const n = parseInt(m[2], 10);
+  if (jenjang === 'SD')  return n < 6 ? 'SD ' + (n + 1) : 'SMP 1';
+  if (jenjang === 'SMP') return n < 3 ? 'SMP ' + (n + 1) : 'SMA 1';
+  return n < 3 ? 'SMA ' + (n + 1) : 'KULIAH';
+}
+
+// Empat kenaikan lintas jenjang yang dipakai kartu "Kenaikan Kelas Sekolah".
+const NAIK_JENJANG_SEKOLAH = [
+  { key: 'tkb_to_sd',      dari: 'TK-B',  ke: 'SD 1',   judul: 'TK-B → SD 1',    ikon: '🧸' },
+  { key: 'sd6_to_smp',     dari: 'SD 6',  ke: 'SMP 1',  judul: 'SD 6 → SMP 1',   ikon: '🎒' },
+  { key: 'smp3_to_sma',    dari: 'SMP 3', ke: 'SMA 1',  judul: 'SMP 3 → SMA 1',  ikon: '🎓' },
+  { key: 'sma3_to_kuliah', dari: 'SMA 3', ke: 'KULIAH', judul: 'SMA 3 → KULIAH', ikon: '🏛️' },
+];
+
+// Rapikan tulisan kelas sekolah yang diketik/diimpor (SD1, sd 1, SMK 2, MI 3,
+// MTs 1, MA 2, mahasiswa, ...) jadi bentuk baku di atas.
+function normalisasiKelasSekolah(v) {
+  const s = String(v == null ? '' : v).toUpperCase().replace(/[._\-/]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (/^(TK ?A|TKA)$/.test(s)) return 'TK-A';
+  if (/^(TK ?B|TKB)$/.test(s)) return 'TK-B';
+  if (/^(KULIAH|MAHASISWA|MAHASISWI|UNIVERSITAS|PERGURUAN TINGGI|PT)$/.test(s)) return 'KULIAH';
+  const m = s.match(/^(SD|MI|SMP|MTS|SLTP|SMA|SMK|MA|SLTA)\s*([1-6])$/);
+  if (!m) return '';
+  const n = parseInt(m[2], 10);
+  if (m[1] === 'SD' || m[1] === 'MI') return 'SD ' + Math.min(n, 6);
+  if (m[1] === 'SMP' || m[1] === 'MTS' || m[1] === 'SLTP') return 'SMP ' + Math.min(n, 3);
+  return 'SMA ' + Math.min(n, 3);
+}
+
+// Pilihan <option> Kelas Sekolah untuk form generus — isinya mengikuti tingkatan.
+// Nilai tersimpan yang tidak ada di daftar (mis. tingkatan berubah karena usia)
+// tetap ditampilkan + tanda ⚠ supaya tidak hilang diam-diam saat disimpan.
+function kelasSekolahOptionsHtml(tingkatan, nilai) {
+  const v = String(nilai || '').trim();
+  const list = KELAS_SEKOLAH_PER_TINGKATAN[tingkatan] || SEMUA_KELAS_SEKOLAH;
+  let html = `<option value="">— belum diisi —</option>`;
+  if (v && !list.includes(v)) {
+    html += `<option value="${escHtml(v)}" selected>${escHtml(v)} ⚠ (tidak sesuai tingkatan)</option>`;
+  }
+  html += list.map(k => `<option value="${escHtml(k)}" ${k === v ? 'selected' : ''}>${escHtml(k)}</option>`).join('');
+  return html;
+}
+
 
 // PPG Logo sebagai Base64 mini placeholder — diganti nanti dengan logo asli
 const LOGO_PLACEHOLDER = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><circle cx="30" cy="30" r="30" fill="%231B3A2C"/><text x="30" y="38" text-anchor="middle" fill="%23C19A4B" font-size="20" font-family="Arial" font-weight="bold">PPG</text></svg>';
@@ -2576,7 +2661,7 @@ async function renderDashboard() {
         hitungRingkasanKbm([u.kelompok_id], bulanLalu),
       ]);
       naikLevelList = (kbm.santriListScope || [])
-        .map(s => ({ nama: s.nama, label: hitungNaikLevel(s.tgl_lahir) }))
+        .map(s => ({ nama: s.nama, label: hitungNaikLevel(s.tgl_lahir, s.kelas_sekolah) }))
         .filter(x => x.label);
     }
   }
@@ -4316,6 +4401,7 @@ async function renderSantri() {
             ${idx+1}. ${escHtml(s.nama)}
             <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel||'-'})</span>
             ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
+            ${normalisasiKelasSekolah(s.kelas_sekolah) ? `<span style="color:var(--green); font-size:10.5px; margin-left:4px; padding:1px 5px; border:1px solid var(--line); border-radius:6px;">${escHtml(normalisasiKelasSekolah(s.kelas_sekolah))}</span>` : ''}
           </td>
           <td style="background:#fff; text-align:center;">${santriRowActionsHtml(s)}</td>
         </tr>`;
@@ -4446,6 +4532,7 @@ async function renderSantri() {
               ${idx+1}. ${escHtml(s.nama)}
               <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel})</span>
               ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
+              ${normalisasiKelasSekolah(s.kelas_sekolah) ? `<span style="color:var(--green); font-size:10.5px; margin-left:4px; padding:1px 5px; border:1px solid var(--line); border-radius:6px;">${escHtml(normalisasiKelasSekolah(s.kelas_sekolah))}</span>` : ''}
             </td>
             <td style="text-align:center;">${santriRowActionsHtml(s)}</td>
           </tr>`;
@@ -4475,6 +4562,7 @@ async function renderSantri() {
             ${idx+1}. ${escHtml(s.nama)}
             <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel||'-'})</span>
             ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
+            ${normalisasiKelasSekolah(s.kelas_sekolah) ? `<span style="color:var(--green); font-size:10.5px; margin-left:4px; padding:1px 5px; border:1px solid var(--line); border-radius:6px;">${escHtml(normalisasiKelasSekolah(s.kelas_sekolah))}</span>` : ''}
           </td>
           <td style="text-align:center;">${santriRowActionsHtml(s)}</td>
         </tr>`;
@@ -4510,6 +4598,25 @@ async function renderSantri() {
     s.kelompok_nama = s.kelas?.kelompok?.nama || '';
   });
 
+  // ── Kenaikan kelas sekolah tahun depan — dari kolom KELAS SEKOLAH (data REAL) ──
+  // Bukan lagi prediksi usia: kelas diambil apa adanya dari yang diisi user, lalu
+  // ditentukan siapa yang tahun depan PINDAH JENJANG (TK-B→SD 1, SD 6→SMP 1,
+  // SMP 3→SMA 1, SMA 3→KULIAH). Kalau kolomnya belum ada di database, kartu ini
+  // diganti banner berisi SQL migrasinya (aplikasi tetap jalan normal).
+  const kelasSekolahAktif = await SB.cekKelasSekolah();
+  const naikJenjang = {};
+  NAIK_JENJANG_SEKOLAH.forEach(b => { naikJenjang[b.key] = []; });
+  let belumIsiKelasSekolah = 0;
+  santriFiltered.forEach(s => {
+    const ks = normalisasiKelasSekolah(s.kelas_sekolah);
+    if (!ks) { belumIsiKelasSekolah++; return; }
+    const b = NAIK_JENJANG_SEKOLAH.find(x => x.dari === ks);
+    if (b) naikJenjang[b.key].push(s);
+  });
+  const totalNaikSekolah = NAIK_JENJANG_SEKOLAH.reduce((n, b) => n + naikJenjang[b.key].length, 0);
+
+  // Estimasi naik TINGKATAN PPG (dari usia) tetap dihitung, tapi cuma ditampilkan
+  // sebagai baris kecil — tingkatan PPG memang bukan kelas sekolah.
   const naikKelas = { caberawit_to_pra_remaja: [], pra_remaja_to_remaja: [], remaja_to_pra_nikah: [] };
   santriFiltered.forEach(s => {
     const tNow = s.tingkatan_override ? s.tingkatan : hitungTingkatan(s.tgl_lahir);
@@ -4520,11 +4627,54 @@ async function renderSantri() {
     }
   });
 
-  const totalNaik = naikKelas.caberawit_to_pra_remaja.length + naikKelas.pra_remaja_to_remaja.length + naikKelas.remaja_to_pra_nikah.length;
-
   // Patokan "tahun depan" = awal tahun ajaran baru (1 Juli). Dihitung sekali di sini supaya
   // kartu, modal Detail, dan file Excel memakai angka yang sama persis.
   const nkTahunDepan = new Date().getFullYear() + 1;
+  const nkTahunAjaranBaru = `${nkTahunDepan}/${nkTahunDepan + 1}`;
+
+  // Kartu kenaikan kelas sekolah. Selalu tampil (walau 0 orang) karena kartu ini juga
+  // pintu masuk daftar calon murid PAUD/TK + rincian kelas sekolah seluruh generus.
+  const kartuNaikSekolah = !kelasSekolahAktif
+    ? `<div class="card" style="margin-bottom:16px; border:1.5px solid var(--rose); background:#fdf6f5;">
+        <div class="fw-bold" style="color:var(--rose); font-size:13.5px;">⚠ Kolom Kelas Sekolah belum ada di database</div>
+        <div style="font-size:12px; color:var(--ink-soft); line-height:1.6; margin-top:6px;">
+          Fitur kelas sekolah (dan kenaikan kelas tahun depan yang aktual) butuh 1 kolom baru.
+          Buka <b>Supabase → SQL Editor</b>, jalankan perintah di bawah ini sekali saja, lalu muat ulang aplikasi:
+        </div>
+        <pre style="margin:8px 0 0; padding:10px 12px; background:#fff; border:1px solid var(--line); border-radius:8px; font-size:11.5px; overflow-x:auto;">ALTER TABLE santri ADD COLUMN IF NOT EXISTS kelas_sekolah text;</pre>
+      </div>`
+    : `<div class="card" style="margin-bottom:16px; border:1.5px solid var(--gold); background:#fffbf0;">
+      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:2px;">
+        <div class="fw-bold" style="color:var(--gold); font-size:14px;">🎓 Kenaikan Kelas Sekolah Tahun Depan</div>
+        <div class="badge badge-gold" style="font-size:13px; font-weight:800;">${totalNaikSekolah} santri</div>
+      </div>
+      <div style="font-size:11.5px; color:var(--ink-soft); line-height:1.55; margin-bottom:8px;">
+        Dihitung dari <b>Kelas Sekolah</b> yang diisi di form generus (data aktual, bukan prediksi usia) ·
+        masuk tahun ajaran ${nkTahunAjaranBaru}
+      </div>
+      ${NAIK_JENJANG_SEKOLAH.map((b, i, arr) => {
+        const n = naikJenjang[b.key].length;
+        return `<div style="padding:8px 0; ${i < arr.length - 1 ? 'border-bottom:1px solid var(--line);' : ''}">
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+            <div style="font-size:13px;">${b.ikon} <b>${b.judul}</b> <span class="badge badge-green">${n}</span></div>
+            <button class="btn btn-outline btn-sm" style="font-size:11px; padding:3px 8px;" onclick="SD_nkDetail('${b.key}')">Detail</button>
+          </div>
+        </div>`;
+      }).join('')}
+      <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--line); font-size:11.5px; color:var(--ink-soft); line-height:1.6;">
+        <b>Estimasi naik tingkatan PPG</b> (dari usia per 1 Juli ${nkTahunDepan}): Caberawit→Pra Remaja
+        <b>${naikKelas.caberawit_to_pra_remaja.length}</b> · Pra Remaja→Remaja
+        <b>${naikKelas.pra_remaja_to_remaja.length}</b> · Remaja→Pra Nikah
+        <b>${naikKelas.remaja_to_pra_nikah.length}</b> orang.
+        ${belumIsiKelasSekolah > 0
+          ? `<div style="margin-top:5px; color:#8a6a24;">✏️ <b>${belumIsiKelasSekolah} dari ${santriFiltered.length} generus</b> belum mengisi Kelas Sekolah — lengkapi lewat tombol edit agar angkanya benar-benar aktual.</div>`
+          : ''}
+        <div style="margin-top:5px;">
+          Tombol <b>Detail</b> = rincian per <b>desa → kelompok → nama &amp; usia</b> + kelas sekolah sekarang/naik ke,
+          ditambah daftar <b>calon murid PAUD/TK</b>; semuanya bisa diunduh dalam Excel.
+        </div>
+      </div>
+    </div>`;
 
   const statCards = `
     <div class="stat-grid" style="margin-bottom:16px;">
@@ -4545,29 +4695,7 @@ async function renderSantri() {
       </div>`).join('')}
     </div>
 
-    ${totalNaik > 0 ? `
-    <div class="card" style="margin-bottom:16px; border:1.5px solid var(--gold); background:#fffbf0;">
-      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
-        <div class="fw-bold" style="color:var(--gold); font-size:14px;">🎓 Prediksi Naik Kelas Tahun Depan</div>
-        <div class="badge badge-gold" style="font-size:13px; font-weight:800;">${totalNaik} santri</div>
-      </div>
-      ${[
-        { key:'caberawit_to_pra_remaja', judul:'Caberawit → Pra Remaja', list: naikKelas.caberawit_to_pra_remaja },
-        { key:'pra_remaja_to_remaja',    judul:'Pra Remaja → Remaja',   list: naikKelas.pra_remaja_to_remaja },
-        { key:'remaja_to_pra_nikah',     judul:'Remaja → Pra Nikah',    list: naikKelas.remaja_to_pra_nikah },
-      ].filter(b => b.list.length).map((b, i, arr) => `
-      <div style="padding:8px 0; ${i < arr.length - 1 ? 'border-bottom:1px solid var(--line);' : ''}">
-        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-          <div style="font-size:13px;"><b>${b.judul}</b> <span class="badge badge-green">${b.list.length}</span></div>
-          <button class="btn btn-outline btn-sm" style="font-size:11px; padding:3px 8px;" onclick="SD_nkDetail('${b.key}')">Detail</button>
-        </div>
-      </div>`).join('')}
-      <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--line); font-size:11.5px; color:var(--ink-soft); line-height:1.55;">
-        Tombol <b>Detail</b> menampilkan rincian per <b>desa → kelompok → nama &amp; usia</b>, ditambah daftar
-        <b>generus usia 4–5 tahun (calon murid PAUD/TK tahun depan)</b> dari Data Jamaah — semuanya bisa diunduh dalam Excel.
-        Usia dihitung per 1 Juli ${nkTahunDepan}.
-      </div>
-    </div>` : ''}`;
+    ${kartuNaikSekolah}`;
 
   const pendingHtmlSantri = u.role === 'pjp_kelompok' && u.kelompok_id
     ? await renderPendingSection('santri', 'kelompok', u.kelompok_id, FORM_CONFIGS.santri, async (data, sub) => {
@@ -4601,16 +4729,20 @@ async function renderSantri() {
     </div>
   `;
 
-  // ── Detail Prediksi Naik Kelas: Desa → Kelompok → Nama & Usia ────────────────
-  // Dulu tombol "Detail" cuma menampilkan "nama kelompok: jumlah". Sekarang isinya
-  // lengkap per desa → kelompok → nama + usia, DAN daftar generus usia 4–5 tahun yang
-  // akan masuk PAUD/TK (ditarik dari Data Jamaah, karena anak seusia itu umumnya belum
-  // punya baris Data Santri), plus bisa diunduh dalam Excel seperti menu lain.
-  const NK_BUCKET_JUDUL = {
+  // ── Detail Kenaikan Kelas Sekolah: Desa → Kelompok → Nama & Usia ────────────
+  // Isinya antara lain rincian per desa → kelompok → nama + usia + kelas sekolah
+  // sekarang/naik ke, DAN daftar generus usia 4–5 tahun yang akan masuk PAUD/TK
+  // (ditarik dari Data Jamaah karena anak seusia itu umumnya belum punya baris Data
+  // Santri), plus bisa diunduh dalam Excel seperti menu lain.
+  const NK_BUCKET_JUDUL = {};
+  NAIK_JENJANG_SEKOLAH.forEach(b => { NK_BUCKET_JUDUL[b.key] = b.judul; });
+  // Rekap estimasi naik tingkatan PPG (dari usia) — pelengkap, bukan pengganti data sekolah.
+  const NK_TINGKATAN_JUDUL = {
     caberawit_to_pra_remaja: 'Caberawit → Pra Remaja',
     pra_remaja_to_remaja: 'Pra Remaja → Remaja',
     remaja_to_pra_nikah: 'Remaja → Pra Nikah',
   };
+
   const nkKelompokById = new Map(filteredKelompok.map(k => [k.id, k]));
   let nkPaudCache = null;   // hasil nkAmbilCalonPaudTk(), di-cache selama halaman ini hidup
   let nkModalState = null;  // data yang sedang tampil di modal Detail (dipakai saat export Excel)
@@ -4668,13 +4800,20 @@ async function renderSantri() {
       });
   }
 
-  // Santri yang masuk satu bucket naik kelas → baris orang (kelompok pakai definisi tunggal
-  // kelompokSantriId, sama seperti rekap di atas, jadi angkanya pasti nyambung).
+  // Santri yang masuk satu bucket kenaikan kelas sekolah (TK-B→SD 1, SD 6→SMP 1,
+  // SMP 3→SMA 1, SMA 3→KULIAH) → baris orang. Kelompok pakai definisi tunggal
+  // kelompokSantriId, sama seperti rekap di atas, jadi angkanya pasti nyambung.
   function nkOrangNaikKelas(key) {
-    return (naikKelas[key] || []).map(s => nkOrang(s.nama, s.jenis_kel, s.tgl_lahir, kelompokSantriId(s), {
+    const bucket = NAIK_JENJANG_SEKOLAH.find(b => b.key === key);
+    return (naikJenjang[key] || []).map(s => nkOrang(s.nama, s.jenis_kel, s.tgl_lahir, kelompokSantriId(s), {
       kelasNama: s.kelas?.nama_kelas || s.kelas?.jenjang || 'Belum Masuk Kelas',
-      dariTingkatan: s.tingkatan_override ? s.tingkatan : hitungTingkatan(s.tgl_lahir),
-      keTingkatan: hitungTingkatanTahunDepan(s.tgl_lahir),
+      kelasSekolah: normalisasiKelasSekolah(s.kelas_sekolah) || '—',
+      kelasSekolahDepan: bucket ? bucket.ke : '—',
+      tingkatanPpg: (() => {
+        const t = s.tingkatan_override ? s.tingkatan : hitungTingkatan(s.tgl_lahir);
+        return t ? (TINGKATAN_LABELS[t] || t) : '—';
+      })(),
+      no_hp: s.no_hp || '',
     }));
   }
 
@@ -4722,6 +4861,7 @@ async function renderSantri() {
           ? ('Sudah ada di Data Santri · ' + (s.kelas?.nama_kelas || s.kelas?.jenjang || 'belum masuk kelas'))
           : 'Data Jamaah (belum jadi santri)',
         sumberData: 'Data Jamaah',
+        no_hp: x.no_hp || (s && s.no_hp) || '',
       }));
     });
 
@@ -4734,6 +4874,7 @@ async function renderSantri() {
         keterangan: nkKeteranganPaud(uNow, uNext),
         statusData: 'Data Santri · ' + (s.kelas?.nama_kelas || s.kelas?.jenjang || 'belum masuk kelas'),
         sumberData: 'Data Santri',
+        no_hp: s.no_hp || '',
       }));
     });
 
@@ -4747,14 +4888,21 @@ async function renderSantri() {
   }
 
   // Tabel rincian: Desa (header hijau) → Kelompok (subheader) → No, Nama, L/P, Tgl Lahir,
-  // Usia Sekarang, Usia per 1 Juli tahun depan, + kolom tambahan (kelas / keterangan PAUD).
+  // Usia Sekarang, Usia per 1 Juli tahun depan, + kolom Kelas Sekolah/Naik Ke/Kelas PPG
+  // (mode 'naik') atau Keterangan/Status/No. HP (mode 'paud').
   function nkDetailTableHtml(grup, mode) {
     if (!grup || !grup.length) {
       return `<div style="padding:18px; text-align:center; color:var(--ink-soft); font-size:12.5px; border:1px dashed var(--line); border-radius:10px;">Belum ada data.</div>`;
     }
-    const extraHead = mode === 'paud'
-      ? `<th style="text-align:left; min-width:120px;">Keterangan</th><th style="text-align:left; min-width:150px;">Status Data</th>`
-      : `<th style="text-align:left; min-width:110px;">Kelas Sekarang</th>`;
+    const isPaud = mode === 'paud';
+    const extraHead = isPaud
+      ? `<th style="text-align:left; min-width:130px;">Keterangan</th>
+         <th style="text-align:left; min-width:150px;">Status Data</th>
+         <th style="text-align:left; min-width:110px;">No. HP</th>`
+      : `<th style="text-align:center; min-width:80px;">Kelas Sekolah</th>
+         <th style="text-align:center; min-width:80px;">Naik Ke</th>
+         <th style="text-align:left; min-width:100px;">Kelas PPG</th>
+         <th style="text-align:left; min-width:110px;">No. HP</th>`;
     return grup.map(d => `
       <div style="margin-bottom:14px; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--white);">
         <div style="background:var(--green); color:#fff; padding:8px 12px; font-size:12.5px; font-weight:800;">
@@ -4768,7 +4916,7 @@ async function renderSantri() {
               Kelompok ${escHtml(k.kelompokNama)}
               <span style="color:var(--ink-soft); font-weight:600; text-transform:none;">(${k.orang.length} orang)</span>
             </div>
-            <div class="table-wrap"><table style="width:100%; min-width:560px;">
+            <div class="table-wrap"><table style="width:100%; min-width:${isPaud ? 700 : 760}px;">
               <thead><tr>
                 <th style="width:34px; text-align:center;">No</th>
                 <th style="text-align:left;">Nama</th>
@@ -4786,10 +4934,14 @@ async function renderSantri() {
                   <td style="font-size:12px;">${o.tgl_lahir ? fmtDateShort(o.tgl_lahir) : '—'}</td>
                   <td style="text-align:center; font-size:12px;">${nkUsiaTeks(o.usiaSekarang)}</td>
                   <td style="text-align:center; font-size:12px; font-weight:700; color:var(--green);">${nkUsiaTeks(o.usiaTahunDepan)}</td>
-                  ${mode === 'paud'
+                  ${isPaud
                     ? `<td style="font-size:11.5px;">${escHtml(o.keterangan || '—')}</td>
-                       <td style="font-size:11.5px; color:var(--ink-soft);">${escHtml(o.statusData || '—')}</td>`
-                    : `<td style="font-size:11.5px; color:var(--ink-soft);">${escHtml(o.kelasNama || '—')}</td>`}
+                       <td style="font-size:11.5px; color:var(--ink-soft);">${escHtml(o.statusData || '—')}</td>
+                       <td style="font-size:11.5px;">${o.no_hp ? `<a href="https://wa.me/62${String(o.no_hp).replace(/^0/,'').replace(/[^0-9]/g,'')}" target="_blank" style="color:#25D366; font-weight:600; text-decoration:none;">📱 ${escHtml(o.no_hp)}</a>` : '—'}</td>`
+                    : `<td style="text-align:center; font-size:12px; font-weight:700; color:var(--green);">${escHtml(o.kelasSekolah || '—')}</td>
+                       <td style="text-align:center; font-size:12px; font-weight:700;">${escHtml(o.kelasSekolahDepan || '—')}</td>
+                       <td style="font-size:11.5px; color:var(--ink-soft);">${escHtml(o.tingkatanPpg || '—')}</td>
+                       <td style="font-size:11.5px;">${o.no_hp ? `<a href="https://wa.me/62${String(o.no_hp).replace(/^0/,'').replace(/[^0-9]/g,'')}" target="_blank" style="color:#25D366; font-weight:600; text-decoration:none;">📱 ${escHtml(o.no_hp)}</a>` : '—'}</td>`}
                 </tr>`).join('')}
               </tbody>
             </table></div>
@@ -4798,14 +4950,28 @@ async function renderSantri() {
       </div>`).join('');
   }
 
-  // ── Modal Detail Prediksi Naik Kelas ──
-  // Isi: ringkasan → rincian per desa → kelompok → nama & usia, lalu bagian calon murid
-  // PAUD/TK yang datanya ditarik on-demand (hemat kuota: tidak ikut tiap render halaman).
+  // Rekap jumlah generus per kelas sekolah (data aktual) — ditampilkan di modal supaya
+  // kelihatan distribusinya: berapa di TK-A, SD 1, ... dan berapa yang belum diisi.
+  function nkRekapKelasSekolah() {
+    const baris = SEMUA_KELAS_SEKOLAH.map(k => {
+      const list = santriFiltered.filter(s => normalisasiKelasSekolah(s.kelas_sekolah) === k);
+      return { kelas: k, L: list.filter(s => s.jenis_kel === 'L').length, P: list.filter(s => s.jenis_kel === 'P').length };
+    });
+    const belum = belumIsiKelasSekolah;
+    return { baris, belum, total: santriFiltered.length };
+  }
+
+  // ── Modal Detail Kenaikan Kelas Sekolah ──
+  // Isi: ringkasan → rincian per desa → kelompok → nama & usia + kelas sekolah,
+  // rekap kelas sekolah seluruh generus, estimasi tingkatan PPG, lalu bagian calon
+  // murid PAUD/TK yang datanya ditarik on-demand (hemat kuota: tidak ikut tiap render).
   window.SD_nkDetail = async (key) => {
     const judul = NK_BUCKET_JUDUL[key] || key;
+    const bucket = NAIK_JENJANG_SEKOLAH.find(b => b.key === key);
     const orang = nkOrangNaikKelas(key);
     const grup = nkGrupPerDesa(orang);
     nkModalState = { key, judul, grup, total: orang.length };
+    const rekap = nkRekapKelasSekolah();
     let el = document.getElementById('sdNaikKelasModal');
     if (!el) {
       el = document.createElement('div');
@@ -4815,18 +4981,49 @@ async function renderSantri() {
     }
     el.innerHTML = `<div class="modal modal-lg">
       <div class="modal-head">
-        <h3 class="modal-title">🎓 Prediksi Naik Kelas — ${escHtml(judul)}</h3>
+        <h3 class="modal-title">🎓 Kenaikan Kelas Sekolah — ${escHtml(judul)}</h3>
         <button class="modal-close" onclick="closeModal('sdNaikKelasModal')">✕</button>
       </div>
       <div class="modal-body">
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
           <div style="font-size:12px; color:var(--ink-soft); line-height:1.5;">
-            <b style="color:var(--green); font-size:13px;">${orang.length} generus</b> diprediksi naik tingkatan tahun depan<br>
-            Urut desa → kelompok → nama · usia dihitung per 1 Juli ${nkTahunDepan}
+            <b style="color:var(--green); font-size:13px;">${orang.length} generus</b>
+            ${bucket ? `kelas ${escHtml(bucket.dari)} tahun ajaran ${nkTahunAjaranBaru} masuk <b>${escHtml(bucket.ke)}</b>` : ''}<br>
+            Sumber: kolom <b>Kelas Sekolah</b> di Data Santri (data aktual) · Urut desa → kelompok → nama · usia per 1 Juli ${nkTahunDepan}
           </div>
           <button class="btn btn-green btn-sm" onclick="SD_nkDownloadExcel()">📥 Download Excel</button>
         </div>
         ${nkDetailTableHtml(grup, 'naik')}
+
+        <div style="margin-top:16px; border-top:2px solid var(--green); padding-top:10px;">
+          <div style="font-size:13px; font-weight:800; color:var(--green); margin-bottom:6px;">
+            📚 Rekap Kelas Sekolah Seluruh Generus Saat Ini
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+            ${rekap.baris.map(r => `
+              <span style="font-size:11.5px; padding:4px 9px; border:1px solid var(--line); border-radius:999px; background:${(r.L + r.P) ? 'var(--green-soft)' : 'var(--white)'}; color:${(r.L + r.P) ? 'var(--green)' : 'var(--ink-soft)'}; font-weight:${(r.L + r.P) ? '700' : '500'};">
+                ${escHtml(r.kelas)}: ${r.L + r.P}
+              </span>`).join('')}
+            <span style="font-size:11.5px; padding:4px 9px; border:1px dashed var(--line); border-radius:999px; color:var(--ink-soft);">
+              Belum diisi: ${rekap.belum} dari ${rekap.total}
+            </span>
+          </div>
+          <div style="font-size:11px; color:var(--ink-soft);">
+            Lengkapi lewat tombol ✏️ pada daftar generus → pilihan kelas sekolah menyesuaikan tingkatan
+            (Caberawit: TK-A/TK-B/SD 1–6 · Pra Remaja: SMP 1–3 · Remaja: SMA 1–3 · Pra Nikah: KULIAH).
+          </div>
+        </div>
+
+        <div style="margin-top:16px; border-top:1px dashed var(--line); padding-top:10px;">
+          <div style="font-size:12.5px; font-weight:800; color:var(--gold); margin-bottom:4px;">
+            🧮 Estimasi Naik Tingkatan PPG (dari usia per 1 Juli ${nkTahunDepan})
+          </div>
+          <div style="font-size:11.5px; color:var(--ink-soft); line-height:1.7;">
+            ${Object.keys(NK_TINGKATAN_JUDUL).map(k => `${NK_TINGKATAN_JUDUL[k]} <b>${(naikKelas[k] || []).length}</b>`).join(' · ')}
+            <div style="margin-top:2px;">Angka ini taksiran usia (bukan kelas sekolah) — dipakai untuk pembinaan tingkatan, bukan untuk kenaikan sekolah.</div>
+          </div>
+        </div>
+
         <div style="margin-top:18px; border-top:2px solid var(--gold); padding-top:10px;">
           <div style="font-size:13px; font-weight:800; color:var(--gold); margin-bottom:4px;">
             🎒 Calon Murid PAUD/TK Tahun Depan — Generus Usia 4 &amp; 5 Tahun
@@ -4839,6 +5036,7 @@ async function renderSantri() {
         </div>
       </div>
     </div>`;
+
     openModal('sdNaikKelasModal');
     try {
       const paud = await nkAmbilCalonPaudTk();
@@ -4854,8 +5052,9 @@ async function renderSantri() {
     }
   };
 
-  // ── Download Excel: 2 sheet (Naik Kelas + Calon PAUD/TK), sumber datanya persis
-  // sama dengan yang tampil di modal, jadi angka di file & di layar tidak mungkin beda.
+  // ── Download Excel: 3 sheet (Kenaikan Kelas Sekolah + Rekap Kelas Sekolah + Calon
+  // PAUD/TK), sumber datanya persis sama dengan yang tampil di modal, jadi angka di
+  // file & di layar tidak mungkin beda.
   window.SD_nkDownloadExcel = async () => {
     if (!nkModalState) { showToast('Buka Detail dulu, lalu unduh dari dalam modal', true); return; }
     showToast('Menyiapkan Excel...');
@@ -4870,35 +5069,50 @@ async function renderSantri() {
     try {
       const XLSX = window.XLSX;
       const paud = await nkAmbilCalonPaudTk();
+      const rekap = nkRekapKelasSekolah();
       const tglCetak = new Date().toLocaleDateString('id-ID');
       const wb = XLSX.utils.book_new();
 
-      // Sheet 1 — prediksi naik kelas
+      // Sheet 1 — kenaikan kelas sekolah (data aktual dari kolom Kelas Sekolah)
       const aoaNaik = [
-        [`PREDIKSI NAIK KELAS TAHUN DEPAN — ${String(nkModalState.judul || '').toUpperCase()}`],
-        [`Acuan usia: 1 Juli ${nkTahunDepan} · Dicetak: ${tglCetak} · Total: ${nkModalState.total} generus`],
-        ['Desa', 'Kelompok', 'No', 'Nama', 'L/P', 'Tanggal Lahir', 'Usia Sekarang', `Usia 1 Juli ${nkTahunDepan}`, 'Kelas Sekarang'],
+        [`KENAIKAN KELAS SEKOLAH TAHUN AJARAN ${nkTahunAjaranBaru} — ${String(nkModalState.judul || '').toUpperCase()}`],
+        [`Sumber: kolom Kelas Sekolah di Data Santri (data aktual) · Dicetak: ${tglCetak} · Total: ${nkModalState.total} generus`],
+        ['Desa', 'Kelompok', 'No', 'Nama', 'L/P', 'Tanggal Lahir', 'Usia Sekarang', `Usia 1 Juli ${nkTahunDepan}`, 'Kelas Sekolah', 'Naik Ke', 'Kelas PPG', 'No. HP'],
       ];
       nkModalState.grup.forEach(d => {
         d.kelompok.forEach(k => {
           k.orang.forEach((o, i) => {
             aoaNaik.push([
               d.desaNama, k.kelompokNama, i + 1, o.nama, o.jk,
-              o.tgl_lahir || '', nkUsiaTeks(o.usiaSekarang), nkUsiaTeks(o.usiaTahunDepan), o.kelasNama || '',
+              o.tgl_lahir || '', nkUsiaTeks(o.usiaSekarang), nkUsiaTeks(o.usiaTahunDepan),
+              o.kelasSekolah || '', o.kelasSekolahDepan || '', o.tingkatanPpg || '', o.no_hp || '',
             ]);
           });
         });
       });
       const wsNaik = XLSX.utils.aoa_to_sheet(aoaNaik);
-      wsNaik['!cols'] = [{wch:20},{wch:24},{wch:5},{wch:28},{wch:6},{wch:14},{wch:14},{wch:16},{wch:24}];
-      wsNaik['!merges'] = [{ s:{r:0,c:0}, e:{r:0,c:8} }, { s:{r:1,c:0}, e:{r:1,c:8} }];
-      XLSX.utils.book_append_sheet(wb, wsNaik, 'Naik Kelas');
+      wsNaik['!cols'] = [{wch:20},{wch:24},{wch:5},{wch:28},{wch:6},{wch:14},{wch:13},{wch:15},{wch:14},{wch:12},{wch:14},{wch:16}];
+      wsNaik['!merges'] = [{ s:{r:0,c:0}, e:{r:0,c:11} }, { s:{r:1,c:0}, e:{r:1,c:11} }];
+      XLSX.utils.book_append_sheet(wb, wsNaik, 'Kenaikan Kelas');
 
-      // Sheet 2 — calon murid PAUD/TK (dari Data Jamaah + Data Santri)
+      // Sheet 2 — rekap jumlah generus per kelas sekolah (kondisi aktual hari ini)
+      const aoaRekap = [
+        ['REKAP KELAS SEKOLAH GENERUS SAAT INI'],
+        [`Sumber: kolom Kelas Sekolah di Data Santri · Dicetak: ${tglCetak} · Total generus: ${rekap.total}`],
+        ['Kelas Sekolah', 'Laki-laki', 'Perempuan', 'Total'],
+      ];
+      rekap.baris.forEach(r => aoaRekap.push([r.kelas, r.L, r.P, r.L + r.P]));
+      aoaRekap.push(['Belum diisi', '', '', rekap.belum]);
+      const wsRekap = XLSX.utils.aoa_to_sheet(aoaRekap);
+      wsRekap['!cols'] = [{wch:18},{wch:12},{wch:12},{wch:10}];
+      wsRekap['!merges'] = [{ s:{r:0,c:0}, e:{r:0,c:3} }, { s:{r:1,c:0}, e:{r:1,c:3} }];
+      XLSX.utils.book_append_sheet(wb, wsRekap, 'Rekap Kelas Sekolah');
+
+      // Sheet 3 — calon murid PAUD/TK (dari Data Jamaah + Data Santri)
       const aoaPaud = [
         ['CALON MURID PAUD/TK — GENERUS USIA 4 & 5 TAHUN'],
         [`Sumber: Data Jamaah + Data Santri · Acuan: usia sekarang & usia per 1 Juli ${nkTahunDepan} · Dicetak: ${tglCetak} · Total: ${paud.total} anak`],
-        ['Desa', 'Kelompok', 'No', 'Nama', 'L/P', 'Tanggal Lahir', 'Usia Sekarang', `Usia 1 Juli ${nkTahunDepan}`, 'Keterangan', 'Status Data'],
+        ['Desa', 'Kelompok', 'No', 'Nama', 'L/P', 'Tanggal Lahir', 'Usia Sekarang', `Usia 1 Juli ${nkTahunDepan}`, 'Keterangan', 'Status Data', 'No. HP'],
       ];
       paud.grup.forEach(d => {
         d.kelompok.forEach(k => {
@@ -4906,18 +5120,18 @@ async function renderSantri() {
             aoaPaud.push([
               d.desaNama, k.kelompokNama, i + 1, o.nama, o.jk,
               o.tgl_lahir || '', nkUsiaTeks(o.usiaSekarang), nkUsiaTeks(o.usiaTahunDepan),
-              o.keterangan || '', o.statusData || '',
+              o.keterangan || '', o.statusData || '', o.no_hp || '',
             ]);
           });
         });
       });
       const wsPaud = XLSX.utils.aoa_to_sheet(aoaPaud);
-      wsPaud['!cols'] = [{wch:20},{wch:24},{wch:5},{wch:26},{wch:6},{wch:14},{wch:14},{wch:16},{wch:32},{wch:40}];
-      wsPaud['!merges'] = [{ s:{r:0,c:0}, e:{r:0,c:9} }, { s:{r:1,c:0}, e:{r:1,c:9} }];
+      wsPaud['!cols'] = [{wch:20},{wch:24},{wch:5},{wch:26},{wch:6},{wch:14},{wch:13},{wch:15},{wch:32},{wch:40},{wch:16}];
+      wsPaud['!merges'] = [{ s:{r:0,c:0}, e:{r:0,c:10} }, { s:{r:1,c:0}, e:{r:1,c:10} }];
       XLSX.utils.book_append_sheet(wb, wsPaud, 'Calon PAUD-TK');
 
-      const slug = String(nkModalState.judul || 'prediksi').replace(/[^A-Za-z0-9]+/g, '_');
-      XLSX.writeFile(wb, `Prediksi_Naik_Kelas_${nkTahunDepan}_${slug}.xlsx`);
+      const slug = String(nkModalState.judul || 'sekolah').replace(/[^A-Za-z0-9]+/g, '_');
+      XLSX.writeFile(wb, `Kenaikan_Kelas_Sekolah_${nkTahunAjaranBaru.replace(/\//g, '-')}_${slug}.xlsx`);
       showToast('Excel berhasil diunduh ✓');
     } catch (e) {
       showToast('Gagal membuat Excel: ' + (e.message || e), true);
@@ -5243,11 +5457,12 @@ async function renderKelolaKelas() {
 
     const tableHtml = santriList.length ? `
       <div class="table-wrap"><table>
-        <thead><tr><th>#</th><th>Nama Lengkap</th><th>Tgl Lahir</th><th>Usia</th><th>Tingkatan</th><th>L/P</th><th>Nama Ortu</th><th>No. HP</th><th>Tahun Depan</th><th>Aksi</th></tr></thead>
+        <thead><tr><th>#</th><th>Nama Lengkap</th><th>Tgl Lahir</th><th>Usia</th><th>Tingkatan</th><th>Kelas Sekolah</th><th>L/P</th><th>Nama Ortu</th><th>No. HP</th><th>Tahun Depan</th><th>Aksi</th></tr></thead>
         <tbody>${santriList.map((s, i) => {
           const tingkatan = s.tingkatan_override ? s.tingkatan : hitungTingkatan(s.tgl_lahir);
           const usia = hitungUsia(s.tgl_lahir);
-          const naikLevel = hitungNaikLevel(s.tgl_lahir);
+          const naikLevel = hitungNaikLevel(s.tgl_lahir, s.kelas_sekolah);
+          const kelasSekolah = normalisasiKelasSekolah(s.kelas_sekolah);
           // Simpan data santri ke window untuk akses dari onclick
           window['_strData_' + s.id] = s;
           return `<tr>
@@ -5256,6 +5471,7 @@ async function renderKelolaKelas() {
             <td>${s.tgl_lahir ? fmtDateShort(s.tgl_lahir) : '—'}</td>
             <td>${usia !== null ? usia + ' th' : '—'}</td>
             <td>${tingkatan ? `<span class="badge ${TINGKATAN_COLORS[tingkatan]||'badge-gray'}">${escHtml(TINGKATAN_LABELS[tingkatan]||tingkatan)}</span>` : '—'}</td>
+            <td>${kelasSekolah ? `<b style="font-size:12px;">${escHtml(kelasSekolah)}</b>` : '<span style="color:var(--ink-soft); font-size:11.5px;">belum diisi</span>'}</td>
             <td><span class="badge ${s.jenis_kel==='L'?'badge-green':'badge-rose'}">${s.jenis_kel||'—'}</span></td>
             <td>${escHtml(s.nama_ortu||'—')}</td>
             <td>${s.no_hp ? `<a href="https://wa.me/62${s.no_hp.replace(/^0/,'').replace(/[^0-9]/g,'')}" target="_blank" style="color:#25D366; font-weight:600; text-decoration:none;">📱 ${escHtml(s.no_hp)}</a>` : '—'}</td>
@@ -5373,7 +5589,7 @@ async function renderKelolaKelas() {
         <div class="fw-bold" style="font-size:13.5px; color:#8a6a24; margin-bottom:8px;">🗂️ Generus Belum Masuk Kelas (${unassignedManageList.length})</div>
         <div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:10px;">Generus yang belum/sudah tidak berada di kelas manapun. Tetap tersimpan datanya — pindahkan ke kelas atau hapus dari sini kalau memang perlu.</div>
         <div class="table-wrap"><table>
-          <thead><tr><th>#</th><th>Nama Lengkap</th><th>Tgl Lahir</th><th>Usia</th><th>Tingkatan</th><th>L/P</th><th>No. HP</th><th>Aksi</th></tr></thead>
+          <thead><tr><th>#</th><th>Nama Lengkap</th><th>Tgl Lahir</th><th>Usia</th><th>Tingkatan</th><th>Kelas Sekolah</th><th>L/P</th><th>No. HP</th><th>Aksi</th></tr></thead>
           <tbody>${unassignedManageList.map((s,i) => {
             const tingkatan = s.tingkatan_override ? s.tingkatan : hitungTingkatan(s.tgl_lahir);
             const usia = hitungUsia(s.tgl_lahir);
@@ -5384,6 +5600,7 @@ async function renderKelolaKelas() {
               <td>${s.tgl_lahir ? fmtDateShort(s.tgl_lahir) : '—'}</td>
               <td>${usia !== null ? usia + ' th' : '—'}</td>
               <td>${tingkatan ? `<span class="badge ${TINGKATAN_COLORS[tingkatan]||'badge-gray'}">${escHtml(TINGKATAN_LABELS[tingkatan]||tingkatan)}</span>` : '—'}</td>
+              <td>${normalisasiKelasSekolah(s.kelas_sekolah) ? `<b style="font-size:12px;">${escHtml(normalisasiKelasSekolah(s.kelas_sekolah))}</b>` : '<span style="color:var(--ink-soft); font-size:11.5px;">belum diisi</span>'}</td>
               <td><span class="badge ${s.jenis_kel==='L'?'badge-green':'badge-rose'}">${s.jenis_kel||'—'}</span></td>
               <td>${s.no_hp ? `<a href="https://wa.me/62${s.no_hp.replace(/^0/,'').replace(/[^0-9]/g,'')}" target="_blank" style="color:#25D366; font-weight:600; text-decoration:none;">📱 ${escHtml(s.no_hp)}</a>` : '—'}</td>
               <td>
@@ -5757,8 +5974,8 @@ async function renderKelolaKelas() {
     const aoa = [
       [`DATA GENERUS — ${kls?.nama_kelas || ''} (${kls?.jenjang || ''})`],
       ['Format ini bisa langsung di-import ulang lewat tombol "Import Excel" di menu Kelola Kelas Generus.'],
-      ['Kolom Tanggal Lahir wajib format YYYY-MM-DD. Kolom Tingkatan: caberawit / pra_remaja / remaja / pra_nikah (kosongkan supaya otomatis dihitung dari usia).'],
-      ['No', 'Nama', 'Tanggal Lahir', 'L/P', 'Tingkatan', 'Nama Orang Tua/Wali', 'NIS'],
+      ['Kolom Tanggal Lahir wajib format YYYY-MM-DD. Kolom Tingkatan: caberawit / pra_remaja / remaja / pra_nikah (kosongkan supaya otomatis dihitung dari usia). Kolom Kelas Sekolah (K): TK-A/TK-B, SD 1-6, SMP 1-3, SMA 1-3, KULIAH.'],
+      ['No', 'Nama', 'Tanggal Lahir', 'L/P', 'Tingkatan', 'Nama Orang Tua/Wali', 'NIS', '', '', '', 'Kelas Sekolah'],
       ...santriList.map((s, i) => [
         i + 1,
         s.nama || '',
@@ -5767,11 +5984,13 @@ async function renderKelolaKelas() {
         s.tingkatan_override ? (s.tingkatan || '') : '',
         s.nama_ortu || '',
         s.nis || '',
+        '', '', '',
+        normalisasiKelasSekolah(s.kelas_sekolah) || '',
       ]),
     ];
     const ws = window.XLSX.utils.aoa_to_sheet(aoa);
-    ws['!cols'] = [{wch:5},{wch:28},{wch:14},{wch:6},{wch:14},{wch:28},{wch:12}];
-    ws['!merges'] = [{ s:{r:0,c:0}, e:{r:0,c:6} }, { s:{r:1,c:0}, e:{r:1,c:6} }, { s:{r:2,c:0}, e:{r:2,c:6} }];
+    ws['!cols'] = [{wch:5},{wch:28},{wch:14},{wch:6},{wch:14},{wch:28},{wch:12},{wch:3},{wch:3},{wch:3},{wch:14}];
+    ws['!merges'] = [{ s:{r:0,c:0}, e:{r:0,c:10} }, { s:{r:1,c:0}, e:{r:1,c:10} }, { s:{r:2,c:0}, e:{r:2,c:10} }];
     const wb = window.XLSX.utils.book_new();
     window.XLSX.utils.book_append_sheet(wb, ws, 'Data Generus');
     const fname = `Data_Generus_${(kls?.nama_kelas||'kelas').replace(/\s+/g,'_')}.xlsx`;
@@ -20807,6 +21026,9 @@ function openAddSantriModal(kelasId, existingSantri, onSaved, kelompokAsalId) {
   const s = existingSantri;
   const tingkatanAuto = s?.tgl_lahir ? hitungTingkatan(s.tgl_lahir) : '';
   const tingkatanVal = s?.tingkatan_override ? s.tingkatan : tingkatanAuto;
+  // Field Kelas Sekolah cuma muncul kalau kolomnya sudah ada di database (migrasi SQL).
+  const kelasSekolahAktif = !SB.kelasSekolahSiap || SB.kelasSekolahSiap();
+  const kelasSekolahVal = kelasSekolahAktif ? String(s?.kelas_sekolah || '').trim() : '';
 
   el.innerHTML = `<div class="modal modal-lg">
     <div class="modal-head">
@@ -20853,6 +21075,15 @@ function openAddSantriModal(kelasId, existingSantri, onSaved, kelompokAsalId) {
           <input id="strOrtu" value="${escHtml(s?.nama_ortu||'')}" placeholder="Nama ayah atau ibu">
         </div>
       </div>
+      ${kelasSekolahAktif ? `<div class="form-row">
+        <div class="form-group" style="grid-column:1/-1;">
+          <label>Kelas Sekolah (saat ini)</label>
+          <select id="strKelasSekolah" onchange="STR_updateKelasSekolahInfo()">
+            ${kelasSekolahOptionsHtml(tingkatanVal, kelasSekolahVal)}
+          </select>
+          <div id="strKelasSekolahInfo" style="font-size:11.5px; color:var(--ink-soft); margin-top:4px; line-height:1.45;"></div>
+        </div>
+      </div>` : ''}
       <div class="form-row">
         <div class="form-group">
           <label>No. HP Generus</label>
@@ -20870,6 +21101,33 @@ function openAddSantriModal(kelasId, existingSantri, onSaved, kelompokAsalId) {
     </div>
   </div>`;
 
+  // Pilihan Kelas Sekolah mengikuti tingkatan (otomatis dari tgl lahir / pilihan manual),
+  // mis. Caberawit → TK-A/TK-B/SD 1-6, Pra Remaja → SMP 1-3, Remaja → SMA 1-3, Pra Nikah → KULIAH.
+  const renderKelasSekolahOpts = () => {
+    const selK = document.getElementById('strKelasSekolah');
+    if (!selK) return;
+    const t = document.getElementById('strTingkatan')?.value
+      || hitungTingkatan(document.getElementById('strTglLahir')?.value || '') || '';
+    const prev = selK.value;
+    selK.innerHTML = kelasSekolahOptionsHtml(t, prev);
+    window.STR_updateKelasSekolahInfo();
+  };
+  window.STR_updateKelasSekolahInfo = () => {
+    const selK = document.getElementById('strKelasSekolah');
+    const info = document.getElementById('strKelasSekolahInfo');
+    if (!selK || !info) return;
+    const v = selK.value;
+    const t = document.getElementById('strTingkatan')?.value
+      || hitungTingkatan(document.getElementById('strTglLahir')?.value || '') || '';
+    const daftar = (KELAS_SEKOLAH_PER_TINGKATAN[t] || SEMUA_KELAS_SEKOLAH).join(' · ');
+    if (!v) { info.innerHTML = `Belum diisi · pilihan: ${escHtml(daftar)}`; return; }
+    const depan = kelasSekolahTahunDepan(v);
+    const th = new Date().getFullYear() + 1;
+    info.innerHTML = depan
+      ? `Tahun ajaran ${th}/${th + 1} naik ke <b style="color:var(--green);">${escHtml(depan)}</b>`
+      : 'Sudah di jenjang akhir — tidak naik kelas lagi';
+  };
+
   // Auto-hitung tingkatan saat tgl lahir diubah
   window.STR_autoTingkatan = (tgl) => {
     const t = hitungTingkatan(tgl);
@@ -20880,11 +21138,14 @@ function openAddSantriModal(kelasId, existingSantri, onSaved, kelompokAsalId) {
     // Kalau belum di-override, kosongkan select supaya pakai auto
     const sel = document.getElementById('strTingkatan');
     if (sel && !sel.dataset.overridden) sel.value = '';
+    renderKelasSekolahOpts();
   };
   window.STR_overrideTingkatan = () => {
     const sel = document.getElementById('strTingkatan');
     if (sel) sel.dataset.overridden = sel.value ? '1' : '';
+    renderKelasSekolahOpts();
   };
+  renderKelasSekolahOpts();
 
   document.getElementById('strSaveBtn').onclick = async () => {
     const nama = document.getElementById('strNama').value.trim();
@@ -20896,6 +21157,9 @@ function openAddSantriModal(kelasId, existingSantri, onSaved, kelompokAsalId) {
     const selTingkatan = document.getElementById('strTingkatan');
     const tingkatan_override = !!selTingkatan.value;
     const tingkatan = selTingkatan.value || hitungTingkatan(tgl_lahir) || null;
+    const selKelasSekolah = document.getElementById('strKelasSekolah');
+    // undefined = field tidak ditampilkan (kolom belum ada) → jangan ikut dikirim
+    const kelas_sekolah = selKelasSekolah ? (selKelasSekolah.value || null) : undefined;
 
     if (!nama) { showToast('Nama lengkap wajib diisi', true); return; }
     if (!tgl_lahir) { showToast('Tanggal lahir wajib diisi', true); return; }
@@ -20928,6 +21192,9 @@ function openAddSantriModal(kelasId, existingSantri, onSaved, kelompokAsalId) {
       nama_ortu: nama_ortu ? toTitleCase(nama_ortu) : null,
       no_hp, nis, tingkatan, tingkatan_override
     };
+    // Kelas sekolah (data aktual) — hanya dikirim kalau field-nya ditampilkan,
+    // supaya aplikasi tetap jalan saat kolomnya belum dimigrasi.
+    if (kelas_sekolah !== undefined) data.kelas_sekolah = kelas_sekolah;
 
     try {
       if (s) {
@@ -21022,6 +21289,7 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
     <div class="modal-body">
       <div style="background:var(--green-soft); border-radius:var(--radius-sm); padding:12px 14px; margin-bottom:16px; font-size:13px; color:var(--green);">
         <b>Petunjuk:</b> Upload file Excel yang sudah diisi sesuai template. Sistem akan memvalidasi tiap baris sebelum menyimpan.
+        Kolom <b>K – Kelas Sekolah</b> opsional (TK-A/TK-B, SD 1–6, SMP 1–3, SMA 1–3, KULIAH; boleh ditulis SD1/SMK 2/mahasiswa).
       </div>
       <div id="importDropZone"
         style="border:2px dashed var(--line); border-radius:var(--radius); padding:32px; text-align:center; cursor:pointer; transition:all .15s;"
@@ -21066,8 +21334,9 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
 
       // Baca semua cell secara raw, mapping kolom:
       // A=No, B=Nama, C=TglLahir, D=JK, E=Tingkatan, F=Ortu, G=NIS, H=NamaKelas, I=Jenjang, J=Semester
+      // K=KelasSekolah (opsional; TK-A/TK-B/SD 1..6/SMP 1..3/SMA 1..3/KULIAH)
       // Data mulai baris 5, baris 5-6 adalah CONTOH — kita deteksi otomatis
-      const range = window.XLSX.utils.decode_range(ws['!ref'] || 'A1:J36');
+      const range = window.XLSX.utils.decode_range(ws['!ref'] || 'A1:K36');
       parsedRows = [];
 
       for (let r = 4; r <= range.e.r; r++) { // r=4 → baris ke-5 (0-indexed)
@@ -21091,11 +21360,16 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
         const tingk    = getCell(4).toLowerCase(); // Kolom E
         const ortu     = getCell(5); // Kolom F
         const nis      = getCell(6); // Kolom G
+        const kelSekRaw = getCell(10); // Kolom K (opsional)
 
         // Skip baris kosong
         if (!nama && !tglLahir) continue;
         // Skip baris yang isinya sama persis dengan contoh (deteksi otomatis)
         if (nama === 'Ahmad Fulan bin Budi' || nama === 'Siti Aminah binti Darto') continue;
+
+        // Kelas sekolah ditulis bebas di Excel (SD1/sd 1/SMK 2/MI 3/mahasiswa/...)
+        // lalu dirapikan ke bentuk baku. Diisi tidak dikenal → baris ditandai error.
+        const kelSek = normalisasiKelasSekolah(kelSekRaw);
 
         const rowNum = r + 1; // 1-indexed untuk display
         const rowErrors = [];
@@ -21103,6 +21377,7 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
         if (!tglLahir || !/^\d{4}-\d{2}-\d{2}$/.test(tglLahir)) rowErrors.push('Format tgl lahir salah (harus YYYY-MM-DD)');
         if (jk && !['L','P'].includes(jk)) rowErrors.push('Jenis kelamin harus L atau P');
         if (tingk && !['caberawit','pra_remaja','remaja','pra_nikah'].includes(tingk)) rowErrors.push('Tingkatan tidak valid');
+        if (kelSekRaw && !kelSek) rowErrors.push(`Kelas sekolah "${kelSekRaw}" tidak dikenal (contoh: TK-A, SD 3, SMP 1, SMA 2, KULIAH)`);
 
         const tingkatanOtomatis = tglLahir ? hitungTingkatan(tglLahir) : '';
         const tingkatanFinal = tingk || tingkatanOtomatis;
@@ -21116,6 +21391,7 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
           nama, tgl_lahir: tglLahir, jenis_kel: jk || null,
           tingkatan: tingkatanFinal || null, tingkatan_override: !!tingk,
           nama_ortu: ortu || null, nis: nis || null,
+          kelas_sekolah: kelSek || null,
           kelas_id: kelasId, aktif: true,
         });
       }
@@ -21137,7 +21413,7 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
           <thead><tr style="background:var(--green); color:#fff;">
             <th style="padding:7px;">Baris</th><th style="padding:7px; text-align:left;">Nama</th>
             <th style="padding:7px;">Tgl Lahir</th><th style="padding:7px;">L/P</th>
-            <th style="padding:7px;">Tingkatan</th><th style="padding:7px; text-align:left;">Status</th>
+            <th style="padding:7px;">Tingkatan</th><th style="padding:7px;">Kelas Sekolah</th><th style="padding:7px; text-align:left;">Status</th>
           </tr></thead>
           <tbody>${parsedRows.map(r => {
             const bg = r._errors.length ? 'var(--rose-soft)' : r._warning ? 'var(--gold-soft)' : '';
@@ -21147,6 +21423,7 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
               <td style="padding:6px; text-align:center;">${escHtml(r.tgl_lahir)}</td>
               <td style="padding:6px; text-align:center;">${escHtml(r.jenis_kel||'—')}</td>
               <td style="padding:6px; text-align:center;">${escHtml(TINGKATAN_LABELS[r.tingkatan]||r.tingkatan||'—')}</td>
+              <td style="padding:6px; text-align:center;">${escHtml(r.kelas_sekolah||'—')}</td>
               <td style="padding:6px; font-size:11px; color:${r._errors.length?'var(--rose)':r._warning?'#8a6a24':'var(--green)'};">
                 ${r._errors.length ? '✗ '+r._errors.join(', ') : r._warning || '✓ OK'}
               </td>
@@ -21166,21 +21443,27 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
   window.doImportSave = async () => {
     const valid = parsedRows.filter(r => !r._errors.length);
     if (!valid.length) return;
+    // Kolom kelas_sekolah cuma dikirim kalau sudah ada di database (migrasi SQL).
+    const kelasSekolahAktifImport = !SB.kelasSekolahSiap || SB.kelasSekolahSiap();
     const btn = document.getElementById('importSaveBtn');
     btn.disabled = true; btn.textContent = 'Menyimpan...';
     let berhasil = 0, gagal = 0;
     for (let i = 0; i < valid.length; i += 20) {
-      const batch = valid.slice(i, i+20).map(r => ({
-        nama: toTitleCase(r.nama),
-        tgl_lahir: r.tgl_lahir,
-        jenis_kel: r.jenis_kel,
-        tingkatan: r.tingkatan,
-        tingkatan_override: r.tingkatan_override,
-        nama_ortu: r.nama_ortu ? toTitleCase(r.nama_ortu) : null,
-        nis: r.nis,
-        kelas_id: r.kelas_id,
-        aktif: true,
-      }));
+      const batch = valid.slice(i, i+20).map(r => {
+        const row = {
+          nama: toTitleCase(r.nama),
+          tgl_lahir: r.tgl_lahir,
+          jenis_kel: r.jenis_kel,
+          tingkatan: r.tingkatan,
+          tingkatan_override: r.tingkatan_override,
+          nama_ortu: r.nama_ortu ? toTitleCase(r.nama_ortu) : null,
+          nis: r.nis,
+          kelas_id: r.kelas_id,
+          aktif: true,
+        };
+        if (kelasSekolahAktifImport) row.kelas_sekolah = r.kelas_sekolah || null;
+        return row;
+      });
       try { await SB.santri.insert(batch); berhasil += batch.length; }
       catch(e) { gagal += batch.length; console.error(e); }
     }

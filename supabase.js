@@ -158,7 +158,33 @@ const BULAN_MATERI = ['juli','agustus','september','oktober','november','desembe
 const KOLOM_MATERI_BULAN = KOLOM_MATERI + ',' + BULAN_MATERI.join(',');
 // aktif & created_at/updated_at tidak pernah dibaca dari objek santri
 // (aktif cuma dipakai sebagai filter query) — hemat ~18% payload.
-const KOLOM_SANTRI = 'id,kelas_id,nama,nis,jenis_kel,no_hp,nama_ortu,tgl_lahir,tingkatan,tingkatan_override,kelompok_asal_id,simpatisan_wali_id';
+const KOLOM_SANTRI_DASAR = 'id,kelas_id,nama,nis,jenis_kel,no_hp,nama_ortu,tgl_lahir,tingkatan,tingkatan_override,kelompok_asal_id,simpatisan_wali_id';
+// `kelas_sekolah` = kelas sekolah AKTUAL tiap generus (TK-A/TK-B, SD 1..6, SMP 1..3,
+// SMA 1..3, KULIAH) — diisi manual di form, dipakai untuk "Kenaikan Kelas Sekolah".
+const KOLOM_SANTRI = KOLOM_SANTRI_DASAR + ',kelas_sekolah';
+// Kolom kelas_sekolah ditambahkan lewat SQL manual di Supabase (lihat banner di menu
+// Data Santri). Supaya aplikasi TIDAK ikut rusak kalau migrasinya belum dijalankan,
+// keberadaan kolom itu dicek sekali lalu hasilnya di-cache 5 menit:
+//   ada      -> select menyertakan kelas_sekolah
+//   tidak ada -> pakai daftar kolom lama, fitur Kelas Sekolah disembunyikan
+let _kelasSekolahAda = null;
+async function cekKelasSekolah() {
+  if (_kelasSekolahAda !== null) return _kelasSekolahAda;
+  const cached = lsCacheGet('kelas_sekolah_ada', 5 * 60 * 1000);
+  if (typeof cached === 'boolean') { _kelasSekolahAda = cached; return cached; }
+  try {
+    await sbFetch('santri?select=id,kelas_sekolah&limit=1');
+    _kelasSekolahAda = true;
+  } catch (e) {
+    _kelasSekolahAda = false;
+  }
+  lsCacheSet('kelas_sekolah_ada', _kelasSekolahAda);
+  return _kelasSekolahAda;
+}
+async function kolomSantri() {
+  return (await cekKelasSekolah()) ? KOLOM_SANTRI : KOLOM_SANTRI_DASAR;
+}
+
 // aktif cuma filter query, created_at tidak ditampilkan — hemat ~14% payload.
 const KOLOM_JAMAAH = 'id,kelompok_id,nama,jenis_kelamin,tgl_lahir,no_hp,keterangan,status_menikah,santri_id,pasangan_id,mtms_id,guru_sekolah_id,sub_pengajian_id,kepala_keluarga';
 // Chat di-polling terus-menerus, jadi dikunci ke 6 kolom ini selamanya.
@@ -413,22 +439,22 @@ const sbKelas = {
 // ============ SANTRI ============
 // `id` di akhir ORDER BY = tie-breaker (nama kembar lumrah) supaya paginasi Range stabil.
 const sbSantri = {
-  getByKelas: (kelasId) =>
-    sbFetch(`santri?kelas_id=eq.${kelasId}&aktif=eq.true&select=${KOLOM_SANTRI}&order=nama,id`),
+  getByKelas: async (kelasId) =>
+    sbFetch(`santri?kelas_id=eq.${kelasId}&aktif=eq.true&select=${await kolomSantri()}&order=nama,id`),
   delete: (id) => sbFetch(`santri?id=eq.${id}`, { method: 'DELETE' }).then(r => { lsCacheClear(); return r; }),
   // Ambil santri untuk BANYAK kelas sekaligus dalam satu request
-  getByKelasIds: (kelasIds) => {
+  getByKelasIds: async (kelasIds) => {
     const ids = [...new Set(kelasIds)].filter(Boolean);
-    if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`santri?kelas_id=in.(${ids.join(',')})&aktif=eq.true&select=${KOLOM_SANTRI}&order=nama,id`);
+    if (!ids.length) return [];
+    return sbFetch(`santri?kelas_id=in.(${ids.join(',')})&aktif=eq.true&select=${await kolomSantri()}&order=nama,id`);
   },
-  getUnassigned: (kelompokIds) => {
+  getUnassigned: async (kelompokIds) => {
     const ids = [...new Set(Array.isArray(kelompokIds) ? kelompokIds : [kelompokIds])].filter(Boolean);
-    if (!ids.length) return Promise.resolve([]);
-    return sbFetch(`santri?aktif=eq.true&kelas_id=is.null&kelompok_asal_id=in.(${ids.map(id=>`"${id}"`).join(',')})&select=${KOLOM_SANTRI}&order=nama,id`);
+    if (!ids.length) return [];
+    return sbFetch(`santri?aktif=eq.true&kelas_id=is.null&kelompok_asal_id=in.(${ids.map(id=>`"${id}"`).join(',')})&select=${await kolomSantri()}&order=nama,id`);
   },
-  getByKelompok: (kelompokId) =>
-    sbFetch(`santri?aktif=eq.true&select=${KOLOM_SANTRI},kelas!inner(kelompok_id,jenjang,nama_kelas)&kelas.kelompok_id=eq.${kelompokId}&order=nama,id`),
+  getByKelompok: async (kelompokId) =>
+    sbFetch(`santri?aktif=eq.true&select=${await kolomSantri()},kelas!inner(kelompok_id,jenjang,nama_kelas)&kelas.kelompok_id=eq.${kelompokId}&order=nama,id`),
   // Di-cache localStorage 30 menit (lebih pendek drpd materi/kelompok/desa krn santri lebih
   // sering diedit) — mutasi (insert/update/delete) di bawah otomatis hapus cache ini.
   getAll: async () => {
@@ -437,7 +463,7 @@ const sbSantri = {
     // TANPA `limit`: sbFetch() sudah memaginasi GET lewat Range (1000 baris/halaman).
     // `limit=5000` dulu memasang batas keras di server — begitu santri aktif >5000,
     // baris sisanya hilang diam-diam dan semua hitungan kehadiran/generus jadi kurang.
-    const data = await sbFetch(`santri?aktif=eq.true&select=${KOLOM_SANTRI},kelas(id,kelompok_id,desa_id,jenjang,nama_kelas,kelompok(nama,desa_id))&order=nama,id`);
+    const data = await sbFetch(`santri?aktif=eq.true&select=${await kolomSantri()},kelas(id,kelompok_id,desa_id,jenjang,nama_kelas,kelompok(nama,desa_id))&order=nama,id`);
     lsCacheSet('santri', data);
     return data;
   },
@@ -1036,6 +1062,10 @@ window.SB = {
   materi: sbMateri,
   kelas: sbKelas,
   santri: sbSantri,
+  // true/false: apakah kolom `santri.kelas_sekolah` sudah ada di database
+  cekKelasSekolah,
+  // Cek sinkron (tanpa nunggu network) — dipakai form supaya bisa digambar langsung.
+  kelasSekolahSiap: () => _kelasSekolahAda !== false,
   pertemuan: sbPertemuan,
   jurnal: sbJurnal,
   absensi: sbAbsensi,
