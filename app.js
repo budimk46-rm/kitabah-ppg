@@ -4522,17 +4522,9 @@ async function renderSantri() {
 
   const totalNaik = naikKelas.caberawit_to_pra_remaja.length + naikKelas.pra_remaja_to_remaja.length + naikKelas.remaja_to_pra_nikah.length;
 
-  function naikDetail(list, label) {
-    if (!list.length) return '';
-    // Group by kelompok
-    const byKlp = {};
-    list.forEach(s => {
-      const kn = s.kelompok_nama || s.kelompok_id || '-';
-      if (!byKlp[kn]) byKlp[kn] = 0;
-      byKlp[kn]++;
-    });
-    return Object.entries(byKlp).map(([k,v]) => `${escHtml(k)}: ${v}`).join(', ');
-  }
+  // Patokan "tahun depan" = awal tahun ajaran baru (1 Juli). Dihitung sekali di sini supaya
+  // kartu, modal Detail, dan file Excel memakai angka yang sama persis.
+  const nkTahunDepan = new Date().getFullYear() + 1;
 
   const statCards = `
     <div class="stat-grid" style="margin-bottom:16px;">
@@ -4559,36 +4551,22 @@ async function renderSantri() {
         <div class="fw-bold" style="color:var(--gold); font-size:14px;">🎓 Prediksi Naik Kelas Tahun Depan</div>
         <div class="badge badge-gold" style="font-size:13px; font-weight:800;">${totalNaik} santri</div>
       </div>
-      ${naikKelas.caberawit_to_pra_remaja.length ? `
-      <div style="padding:8px 0; border-bottom:1px solid var(--line);">
+      ${[
+        { key:'caberawit_to_pra_remaja', judul:'Caberawit → Pra Remaja', list: naikKelas.caberawit_to_pra_remaja },
+        { key:'pra_remaja_to_remaja',    judul:'Pra Remaja → Remaja',   list: naikKelas.pra_remaja_to_remaja },
+        { key:'remaja_to_pra_nikah',     judul:'Remaja → Pra Nikah',    list: naikKelas.remaja_to_pra_nikah },
+      ].filter(b => b.list.length).map((b, i, arr) => `
+      <div style="padding:8px 0; ${i < arr.length - 1 ? 'border-bottom:1px solid var(--line);' : ''}">
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-          <div style="font-size:13px;"><b>CABERAWIT → PRA REMAJA</b> <span class="badge badge-green">${naikKelas.caberawit_to_pra_remaja.length}</span></div>
-          <button class="btn btn-outline btn-sm" style="font-size:11px; padding:3px 8px;" onclick="document.getElementById('nkDetail1').style.display=document.getElementById('nkDetail1').style.display==='none'?'block':'none'">Detail</button>
+          <div style="font-size:13px;"><b>${b.judul}</b> <span class="badge badge-green">${b.list.length}</span></div>
+          <button class="btn btn-outline btn-sm" style="font-size:11px; padding:3px 8px;" onclick="SD_nkDetail('${b.key}')">Detail</button>
         </div>
-        <div id="nkDetail1" style="display:none; margin-top:6px; font-size:12px; color:var(--ink-soft); background:var(--white); border-radius:6px; padding:6px 10px;">
-          ${naikDetail(naikKelas.caberawit_to_pra_remaja)}
-        </div>
-      </div>` : ''}
-      ${naikKelas.pra_remaja_to_remaja.length ? `
-      <div style="padding:8px 0; border-bottom:1px solid var(--line);">
-        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-          <div style="font-size:13px;"><b>PRA REMAJA → REMAJA</b> <span class="badge badge-green">${naikKelas.pra_remaja_to_remaja.length}</span></div>
-          <button class="btn btn-outline btn-sm" style="font-size:11px; padding:3px 8px;" onclick="document.getElementById('nkDetail2').style.display=document.getElementById('nkDetail2').style.display==='none'?'block':'none'">Detail</button>
-        </div>
-        <div id="nkDetail2" style="display:none; margin-top:6px; font-size:12px; color:var(--ink-soft); background:var(--white); border-radius:6px; padding:6px 10px;">
-          ${naikDetail(naikKelas.pra_remaja_to_remaja)}
-        </div>
-      </div>` : ''}
-      ${naikKelas.remaja_to_pra_nikah.length ? `
-      <div style="padding:8px 0;">
-        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-          <div style="font-size:13px;"><b>REMAJA → PRA NIKAH</b> <span class="badge badge-green">${naikKelas.remaja_to_pra_nikah.length}</span></div>
-          <button class="btn btn-outline btn-sm" style="font-size:11px; padding:3px 8px;" onclick="document.getElementById('nkDetail3').style.display=document.getElementById('nkDetail3').style.display==='none'?'block':'none'">Detail</button>
-        </div>
-        <div id="nkDetail3" style="display:none; margin-top:6px; font-size:12px; color:var(--ink-soft); background:var(--white); border-radius:6px; padding:6px 10px;">
-          ${naikDetail(naikKelas.remaja_to_pra_nikah)}
-        </div>
-      </div>` : ''}
+      </div>`).join('')}
+      <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--line); font-size:11.5px; color:var(--ink-soft); line-height:1.55;">
+        Tombol <b>Detail</b> menampilkan rincian per <b>desa → kelompok → nama &amp; usia</b>, ditambah daftar
+        <b>generus usia 4–5 tahun (calon murid PAUD/TK tahun depan)</b> dari Data Jamaah — semuanya bisa diunduh dalam Excel.
+        Usia dihitung per 1 Juli ${nkTahunDepan}.
+      </div>
     </div>` : ''}`;
 
   const pendingHtmlSantri = u.role === 'pjp_kelompok' && u.kelompok_id
@@ -4622,6 +4600,329 @@ async function renderSantri() {
       </div>
     </div>
   `;
+
+  // ── Detail Prediksi Naik Kelas: Desa → Kelompok → Nama & Usia ────────────────
+  // Dulu tombol "Detail" cuma menampilkan "nama kelompok: jumlah". Sekarang isinya
+  // lengkap per desa → kelompok → nama + usia, DAN daftar generus usia 4–5 tahun yang
+  // akan masuk PAUD/TK (ditarik dari Data Jamaah, karena anak seusia itu umumnya belum
+  // punya baris Data Santri), plus bisa diunduh dalam Excel seperti menu lain.
+  const NK_BUCKET_JUDUL = {
+    caberawit_to_pra_remaja: 'Caberawit → Pra Remaja',
+    pra_remaja_to_remaja: 'Pra Remaja → Remaja',
+    remaja_to_pra_nikah: 'Remaja → Pra Nikah',
+  };
+  const nkKelompokById = new Map(filteredKelompok.map(k => [k.id, k]));
+  let nkPaudCache = null;   // hasil nkAmbilCalonPaudTk(), di-cache selama halaman ini hidup
+  let nkModalState = null;  // data yang sedang tampil di modal Detail (dipakai saat export Excel)
+
+  // Usia per 1 Juli tahun tertentu — rumusnya SAMA dengan hitungTingkatan()/hitungNaikLevel()
+  // (patokan awal tahun ajaran), cuma tahun patokannya bisa dipilih.
+  function nkUsiaPada(tglLahir, tahun) {
+    if (!tglLahir) return null;
+    const lahir = new Date(tglLahir);
+    if (isNaN(lahir.getTime())) return null;
+    let usia = tahun - lahir.getFullYear();
+    const bl = lahir.getMonth();
+    const tg = lahir.getDate();
+    if (bl > 6 || (bl === 6 && tg > 1)) usia--;
+    return usia;
+  }
+
+  // Satu baris orang (dari Data Santri maupun Data Jamaah) diseragamkan dulu, supaya
+  // pengelompokan & export Excel tidak perlu tahu asalnya dari tabel mana.
+  function nkOrang(nama, jk, tglLahir, kelompokId, extra) {
+    const klp = nkKelompokById.get(kelompokId);
+    return Object.assign({
+      nama: nama || '(tanpa nama)',
+      jk: jk || '-',
+      tgl_lahir: tglLahir || null,
+      kelompokId: kelompokId || null,
+      kelompokNama: klp?.nama || '-',
+      desaNama: klp?.desa?.nama || 'Lainnya',
+      usiaSekarang: hitungUsia(tglLahir),
+      usiaTahunDepan: nkUsiaPada(tglLahir, nkTahunDepan),
+    }, extra || {});
+  }
+
+  // Desa → Kelompok → daftar nama (urut abjad desa, kelompok, lalu nama).
+  function nkGrupPerDesa(orangList) {
+    const byDesa = new Map();
+    (orangList || []).forEach(o => {
+      const desaNama = o.desaNama || 'Lainnya';
+      if (!byDesa.has(desaNama)) byDesa.set(desaNama, new Map());
+      const byKlp = byDesa.get(desaNama);
+      const klpNama = o.kelompokNama || '-';
+      if (!byKlp.has(klpNama)) byKlp.set(klpNama, []);
+      byKlp.get(klpNama).push(o);
+    });
+    return [...byDesa.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0], 'id'))
+      .map(([desaNama, byKlp]) => {
+        const kelompok = [...byKlp.entries()]
+          .sort((a, b) => a[0].localeCompare(b[0], 'id'))
+          .map(([kelompokNama, list]) => ({
+            kelompokNama,
+            orang: list.sort((a, b) => (a.nama || '').localeCompare(b.nama || '', 'id')),
+          }));
+        return { desaNama, kelompok, total: kelompok.reduce((n, k) => n + k.orang.length, 0) };
+      });
+  }
+
+  // Santri yang masuk satu bucket naik kelas → baris orang (kelompok pakai definisi tunggal
+  // kelompokSantriId, sama seperti rekap di atas, jadi angkanya pasti nyambung).
+  function nkOrangNaikKelas(key) {
+    return (naikKelas[key] || []).map(s => nkOrang(s.nama, s.jenis_kel, s.tgl_lahir, kelompokSantriId(s), {
+      kelasNama: s.kelas?.nama_kelas || s.kelas?.jenjang || 'Belum Masuk Kelas',
+      dariTingkatan: s.tingkatan_override ? s.tingkatan : hitungTingkatan(s.tgl_lahir),
+      keTingkatan: hitungTingkatanTahunDepan(s.tgl_lahir),
+    }));
+  }
+
+  // Keterangan usia PAUD/TK: dibandingkan antara usia sekarang & usia per 1 Juli tahun depan,
+  // supaya kelihatan mana yang SUDAH usia PAUD/TK dan mana yang BARU masuk tahun depan.
+  function nkKeteranganPaud(uSekarang, uTahunDepan) {
+    const sudah = (uSekarang === 4 || uSekarang === 5);
+    const akan = (uTahunDepan === 4 || uTahunDepan === 5);
+    if (sudah && akan) return 'Usia PAUD/TK';
+    if (akan) return `Masuk PAUD/TK TA ${nkTahunDepan}/${nkTahunDepan + 1}`;
+    return 'Lewat usia PAUD/TK';
+  }
+
+  // Calon murid PAUD/TK: gabungan Data Jamaah (sumber utama, sesuai permintaan) + Data
+  // Santri yang belum punya baris jamaah resmi (dedup sama seperti hitungJamaahPerKategoriKelompok).
+  // Kriterianya: usia 4 atau 5 tahun — dihitung dari usia SEKARANG maupun usia per 1 Juli
+  // tahun depan, jadi anak yang tahun ini masih 3 tahun tapi genap 4 tahun saat tahun ajaran
+  // baru dimulai tetap ikut terdaftar (itu justru yang "akan masuk PAUD/TK").
+  async function nkAmbilCalonPaudTk() {
+    if (nkPaudCache) return nkPaudCache;
+    const kelompokIds = filteredKelompok.map(k => k.id);
+    const jamaahList = kelompokIds.length ? (await SB.jamaah.getByKelompokIds(kelompokIds) || []) : [];
+    const santriById = new Map(santriFiltered.map(s => [s.id, s]));
+    const santriSudahAdaJamaah = new Set();
+    const orang = [];
+    const kunciUnik = new Set();
+    function tambah(o) {
+      const kunci = (o.nama || '').toLowerCase().replace(/\s+/g, ' ').trim() + '|' + (o.tgl_lahir || '');
+      if (o.tgl_lahir && kunciUnik.has(kunci)) return;
+      kunciUnik.add(kunci);
+      orang.push(o);
+    }
+    const masukKohort = (uNow, uNext) =>
+      uNow === 4 || uNow === 5 || uNext === 4 || uNext === 5;
+
+    (jamaahList || []).forEach(x => {
+      if (x.santri_id) santriSudahAdaJamaah.add(x.santri_id);
+      const uNow = hitungUsia(x.tgl_lahir);
+      const uNext = nkUsiaPada(x.tgl_lahir, nkTahunDepan);
+      if (!masukKohort(uNow, uNext)) return;
+      const s = x.santri_id ? santriById.get(x.santri_id) : null;
+      tambah(nkOrang(x.nama, x.jenis_kelamin, x.tgl_lahir, x.kelompok_id, {
+        keterangan: nkKeteranganPaud(uNow, uNext),
+        statusData: s
+          ? ('Sudah ada di Data Santri · ' + (s.kelas?.nama_kelas || s.kelas?.jenjang || 'belum masuk kelas'))
+          : 'Data Jamaah (belum jadi santri)',
+        sumberData: 'Data Jamaah',
+      }));
+    });
+
+    santriFiltered.forEach(s => {
+      if (santriSudahAdaJamaah.has(s.id)) return;
+      const uNow = hitungUsia(s.tgl_lahir);
+      const uNext = nkUsiaPada(s.tgl_lahir, nkTahunDepan);
+      if (!masukKohort(uNow, uNext)) return;
+      tambah(nkOrang(s.nama, s.jenis_kel, s.tgl_lahir, kelompokSantriId(s), {
+        keterangan: nkKeteranganPaud(uNow, uNext),
+        statusData: 'Data Santri · ' + (s.kelas?.nama_kelas || s.kelas?.jenjang || 'belum masuk kelas'),
+        sumberData: 'Data Santri',
+      }));
+    });
+
+    nkPaudCache = { grup: nkGrupPerDesa(orang), total: orang.length, orang };
+    return nkPaudCache;
+  }
+
+  // Sel usia: null (tanpa tgl lahir) ditampilkan "—", bukan "null thn".
+  function nkUsiaTeks(u) {
+    return (u === null || u === undefined) ? '—' : u + ' thn';
+  }
+
+  // Tabel rincian: Desa (header hijau) → Kelompok (subheader) → No, Nama, L/P, Tgl Lahir,
+  // Usia Sekarang, Usia per 1 Juli tahun depan, + kolom tambahan (kelas / keterangan PAUD).
+  function nkDetailTableHtml(grup, mode) {
+    if (!grup || !grup.length) {
+      return `<div style="padding:18px; text-align:center; color:var(--ink-soft); font-size:12.5px; border:1px dashed var(--line); border-radius:10px;">Belum ada data.</div>`;
+    }
+    const extraHead = mode === 'paud'
+      ? `<th style="text-align:left; min-width:120px;">Keterangan</th><th style="text-align:left; min-width:150px;">Status Data</th>`
+      : `<th style="text-align:left; min-width:110px;">Kelas Sekarang</th>`;
+    return grup.map(d => `
+      <div style="margin-bottom:14px; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--white);">
+        <div style="background:var(--green); color:#fff; padding:8px 12px; font-size:12.5px; font-weight:800;">
+          📍 ${escHtml(d.desaNama)}
+          <span style="font-weight:600; opacity:.85; margin-left:4px;">· ${d.total} orang</span>
+        </div>
+        <div style="padding:10px 12px;">
+          ${d.kelompok.map(k => `
+          <div style="margin-bottom:12px;">
+            <div style="font-size:11.5px; font-weight:800; color:var(--green); text-transform:uppercase; letter-spacing:.03em; padding-bottom:4px; border-bottom:1.5px solid var(--green); margin-bottom:6px;">
+              Kelompok ${escHtml(k.kelompokNama)}
+              <span style="color:var(--ink-soft); font-weight:600; text-transform:none;">(${k.orang.length} orang)</span>
+            </div>
+            <div class="table-wrap"><table style="width:100%; min-width:560px;">
+              <thead><tr>
+                <th style="width:34px; text-align:center;">No</th>
+                <th style="text-align:left;">Nama</th>
+                <th style="width:44px; text-align:center;">L/P</th>
+                <th style="width:105px;">Tgl Lahir</th>
+                <th style="width:70px; text-align:center;">Usia Skrg</th>
+                <th style="width:110px; text-align:center;">Usia 1 Juli ${nkTahunDepan}</th>
+                ${extraHead}
+              </tr></thead>
+              <tbody>
+                ${k.orang.map((o, i) => `<tr>
+                  <td style="text-align:center; font-size:11.5px; color:var(--ink-soft);">${i + 1}</td>
+                  <td style="font-weight:600; font-size:12.5px;">${escHtml(o.nama)}</td>
+                  <td style="text-align:center;"><span class="badge ${o.jk === 'L' ? 'badge-green' : 'badge-rose'}">${escHtml(o.jk)}</span></td>
+                  <td style="font-size:12px;">${o.tgl_lahir ? fmtDateShort(o.tgl_lahir) : '—'}</td>
+                  <td style="text-align:center; font-size:12px;">${nkUsiaTeks(o.usiaSekarang)}</td>
+                  <td style="text-align:center; font-size:12px; font-weight:700; color:var(--green);">${nkUsiaTeks(o.usiaTahunDepan)}</td>
+                  ${mode === 'paud'
+                    ? `<td style="font-size:11.5px;">${escHtml(o.keterangan || '—')}</td>
+                       <td style="font-size:11.5px; color:var(--ink-soft);">${escHtml(o.statusData || '—')}</td>`
+                    : `<td style="font-size:11.5px; color:var(--ink-soft);">${escHtml(o.kelasNama || '—')}</td>`}
+                </tr>`).join('')}
+              </tbody>
+            </table></div>
+          </div>`).join('')}
+        </div>
+      </div>`).join('');
+  }
+
+  // ── Modal Detail Prediksi Naik Kelas ──
+  // Isi: ringkasan → rincian per desa → kelompok → nama & usia, lalu bagian calon murid
+  // PAUD/TK yang datanya ditarik on-demand (hemat kuota: tidak ikut tiap render halaman).
+  window.SD_nkDetail = async (key) => {
+    const judul = NK_BUCKET_JUDUL[key] || key;
+    const orang = nkOrangNaikKelas(key);
+    const grup = nkGrupPerDesa(orang);
+    nkModalState = { key, judul, grup, total: orang.length };
+    let el = document.getElementById('sdNaikKelasModal');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'sdNaikKelasModal';
+      el.className = 'modal-overlay';
+      document.body.appendChild(el);
+    }
+    el.innerHTML = `<div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 class="modal-title">🎓 Prediksi Naik Kelas — ${escHtml(judul)}</h3>
+        <button class="modal-close" onclick="closeModal('sdNaikKelasModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+          <div style="font-size:12px; color:var(--ink-soft); line-height:1.5;">
+            <b style="color:var(--green); font-size:13px;">${orang.length} generus</b> diprediksi naik tingkatan tahun depan<br>
+            Urut desa → kelompok → nama · usia dihitung per 1 Juli ${nkTahunDepan}
+          </div>
+          <button class="btn btn-green btn-sm" onclick="SD_nkDownloadExcel()">📥 Download Excel</button>
+        </div>
+        ${nkDetailTableHtml(grup, 'naik')}
+        <div style="margin-top:18px; border-top:2px solid var(--gold); padding-top:10px;">
+          <div style="font-size:13px; font-weight:800; color:var(--gold); margin-bottom:4px;">
+            🎒 Calon Murid PAUD/TK Tahun Depan — Generus Usia 4 &amp; 5 Tahun
+          </div>
+          <div style="font-size:11.5px; color:var(--ink-soft); line-height:1.5; margin-bottom:8px;">
+            Sumber: <b>Data Jamaah</b> (ditambah generus Data Santri yang belum punya baris jamaah).
+            Termasuk anak yang usianya 4–5 tahun sekarang maupun yang genap 4–5 tahun per 1 Juli ${nkTahunDepan}.
+          </div>
+          <div id="sdNkPaudBody" style="text-align:center; padding:16px;"><div class="spinner dark"></div></div>
+        </div>
+      </div>
+    </div>`;
+    openModal('sdNaikKelasModal');
+    try {
+      const paud = await nkAmbilCalonPaudTk();
+      const bodyEl = document.getElementById('sdNkPaudBody');
+      if (!bodyEl) return;
+      bodyEl.innerHTML = `<div style="text-align:left; font-size:11.5px; color:var(--ink-soft); margin-bottom:8px;">
+          Total <b style="color:var(--gold);">${paud.total} anak</b> · ${paud.grup.length} desa
+        </div>
+        ${nkDetailTableHtml(paud.grup, 'paud')}`;
+    } catch (e) {
+      const bodyEl = document.getElementById('sdNkPaudBody');
+      if (bodyEl) bodyEl.innerHTML = `<div style="text-align:left; font-size:12px; color:var(--rose);">Gagal memuat Data Jamaah: ${escHtml(e.message || e)}</div>`;
+    }
+  };
+
+  // ── Download Excel: 2 sheet (Naik Kelas + Calon PAUD/TK), sumber datanya persis
+  // sama dengan yang tampil di modal, jadi angka di file & di layar tidak mungkin beda.
+  window.SD_nkDownloadExcel = async () => {
+    if (!nkModalState) { showToast('Buka Detail dulu, lalu unduh dari dalam modal', true); return; }
+    showToast('Menyiapkan Excel...');
+    if (!window.XLSX) {
+      await new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js';
+        s.onload = res; s.onerror = rej;
+        document.head.appendChild(s);
+      });
+    }
+    try {
+      const XLSX = window.XLSX;
+      const paud = await nkAmbilCalonPaudTk();
+      const tglCetak = new Date().toLocaleDateString('id-ID');
+      const wb = XLSX.utils.book_new();
+
+      // Sheet 1 — prediksi naik kelas
+      const aoaNaik = [
+        [`PREDIKSI NAIK KELAS TAHUN DEPAN — ${String(nkModalState.judul || '').toUpperCase()}`],
+        [`Acuan usia: 1 Juli ${nkTahunDepan} · Dicetak: ${tglCetak} · Total: ${nkModalState.total} generus`],
+        ['Desa', 'Kelompok', 'No', 'Nama', 'L/P', 'Tanggal Lahir', 'Usia Sekarang', `Usia 1 Juli ${nkTahunDepan}`, 'Kelas Sekarang'],
+      ];
+      nkModalState.grup.forEach(d => {
+        d.kelompok.forEach(k => {
+          k.orang.forEach((o, i) => {
+            aoaNaik.push([
+              d.desaNama, k.kelompokNama, i + 1, o.nama, o.jk,
+              o.tgl_lahir || '', nkUsiaTeks(o.usiaSekarang), nkUsiaTeks(o.usiaTahunDepan), o.kelasNama || '',
+            ]);
+          });
+        });
+      });
+      const wsNaik = XLSX.utils.aoa_to_sheet(aoaNaik);
+      wsNaik['!cols'] = [{wch:20},{wch:24},{wch:5},{wch:28},{wch:6},{wch:14},{wch:14},{wch:16},{wch:24}];
+      wsNaik['!merges'] = [{ s:{r:0,c:0}, e:{r:0,c:8} }, { s:{r:1,c:0}, e:{r:1,c:8} }];
+      XLSX.utils.book_append_sheet(wb, wsNaik, 'Naik Kelas');
+
+      // Sheet 2 — calon murid PAUD/TK (dari Data Jamaah + Data Santri)
+      const aoaPaud = [
+        ['CALON MURID PAUD/TK — GENERUS USIA 4 & 5 TAHUN'],
+        [`Sumber: Data Jamaah + Data Santri · Acuan: usia sekarang & usia per 1 Juli ${nkTahunDepan} · Dicetak: ${tglCetak} · Total: ${paud.total} anak`],
+        ['Desa', 'Kelompok', 'No', 'Nama', 'L/P', 'Tanggal Lahir', 'Usia Sekarang', `Usia 1 Juli ${nkTahunDepan}`, 'Keterangan', 'Status Data'],
+      ];
+      paud.grup.forEach(d => {
+        d.kelompok.forEach(k => {
+          k.orang.forEach((o, i) => {
+            aoaPaud.push([
+              d.desaNama, k.kelompokNama, i + 1, o.nama, o.jk,
+              o.tgl_lahir || '', nkUsiaTeks(o.usiaSekarang), nkUsiaTeks(o.usiaTahunDepan),
+              o.keterangan || '', o.statusData || '',
+            ]);
+          });
+        });
+      });
+      const wsPaud = XLSX.utils.aoa_to_sheet(aoaPaud);
+      wsPaud['!cols'] = [{wch:20},{wch:24},{wch:5},{wch:26},{wch:6},{wch:14},{wch:14},{wch:16},{wch:32},{wch:40}];
+      wsPaud['!merges'] = [{ s:{r:0,c:0}, e:{r:0,c:9} }, { s:{r:1,c:0}, e:{r:1,c:9} }];
+      XLSX.utils.book_append_sheet(wb, wsPaud, 'Calon PAUD-TK');
+
+      const slug = String(nkModalState.judul || 'prediksi').replace(/[^A-Za-z0-9]+/g, '_');
+      XLSX.writeFile(wb, `Prediksi_Naik_Kelas_${nkTahunDepan}_${slug}.xlsx`);
+      showToast('Excel berhasil diunduh ✓');
+    } catch (e) {
+      showToast('Gagal membuat Excel: ' + (e.message || e), true);
+    }
+  };
 
   // ── Fungsi Download PDF ──
   window.STR_downloadPdf = async () => {
