@@ -108,15 +108,57 @@ async function sbFetch(path, options = {}) {
   return JSON.parse(text);
 }
 
+// Hitung JUMLAH baris TANPA menarik datanya: satu request HEAD yang hasilnya cuma
+// angka di header `Content-Range` (±300 byte, body kosong). Ini "penghemat egress"
+// terbesar aplikasi: tabel santri ±1.579 baris = ±790 KB per tarikan, sedangkan cek
+// jumlahnya cuma ±300 byte — jadi 1 : 2.600.
+//
+// Dipakai sbSantri.getAll() untuk memutuskan "data berubah atau tidak" sebelum
+// menarik ulang tabel besar. Return angka, atau **null** kalau tidak bisa dipastikan
+// (offline / proxy memblokir HEAD) — pemanggil WAJIB memperlakukan null sebagai
+// "tidak tahu", bukan "nol".
+async function sbCount(path) {
+  const url = `${SUPABASE_URL}/rest/v1/${path}`;
+  const headers = { ...SB_HEADERS, 'Prefer': 'count=exact', 'Range-Unit': 'items', 'Range': '0-0' };
+  const bacaTotal = (res) => {
+    // Contoh header: "Content-Range: 0-999/1579" → total 1579. Bisa juga "*/0".
+    const cr = res.headers.get('content-range') || '';
+    const total = parseInt(String(cr).split('/')[1], 10);
+    return Number.isFinite(total) ? total : null;
+  };
+  try {
+    let res = await fetch(url, { method: 'HEAD', headers });
+    // Jaring pengaman: sebagian proxy/CDN menolak HEAD → ulangi pakai GET (body
+    // tetap dibatasi `select=id` + Range 0-0, jadi cuma ±1 baris yang terkirim).
+    if (!res.ok) res = await fetch(url, { headers });
+    if (!res.ok) return null;
+    return bacaTotal(res);
+  } catch (e) {
+    return null;
+  }
+}
+
 // Cache persisten di localStorage (bertahan lintas reload/buka-ulang PWA) — khusus
 // data referensi yang jarang berubah (kurikulum materi, daftar kelompok, daftar desa).
 // App.cache di memori reset tiap reload, tapi localStorage ini tidak, jadi reload
 // berulang (umum di PWA HP yang sering di-background lalu dibuka lagi) tidak perlu
 // tarik ulang data yang sama dari server tiap kali — hemat egress Supabase.
 const LS_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 jam — data referensi yg jarang berubah
-// Santri lebih sering diedit (PJP/Wali nambah-ubah murid tiap hari) — TTL lebih pendek
-// drpd materi/kelompok/desa supaya tidak kelamaan nampilin data basi.
-const LS_CACHE_TTL_SHORT = 30 * 60 * 1000; // 30 menit
+// Tabel santri = objek terbesar yang ditarik aplikasi (±1.579 baris, ±790 KB) dan dipakai
+// HAMPIR SEMUA halaman (Dashboard, Rekap, Data Santri, Absensi...). Dulu cache-nya cuma
+// 30 menit, jadi satu HP yang dipakai kerja 4 jam menarik ±790 KB sampai 8x — ini
+// penyumbang terbesar egress Supabase (batas free tier 5 GB/bulan).
+//
+// Sekarang bertingkat:
+//   - umur < 10 menit      → pakai cache, TANPA request apa pun
+//   - umur 10 mnt .. 6 jam → cukup "cek jumlah baris" (sbCount, ±300 byte). Kalau jumlah
+//                            baris sama, cache dipakai lagi (data dianggap tidak berubah)
+//   - umur > 6 jam         → tarik ulang penuh (menangkap perubahan yang TIDAK mengubah
+//                            jumlah baris, mis. ganti nama/kelas/pindah kelompok)
+// Simpan/hapus/ubah santri lewat aplikasi tetap langsung menghapus cache (lsCacheClear),
+// jadi data yang baru diedit sendiri selalu langsung terlihat.
+const LS_CACHE_TTL_SANTRI_CEK = 10 * 60 * 1000;     // 10 menit — jeda minimal antar cek
+const LS_CACHE_TTL_SANTRI_MAX = 6 * 60 * 60 * 1000; // 6 jam — umur maksimal tanpa tarik ulang
 function lsCacheGet(key, ttl) {
   try {
     const raw = localStorage.getItem('kc_' + key);
@@ -131,7 +173,7 @@ function lsCacheSet(key, v) {
 }
 function lsCacheClear() {
   try {
-    ['materi', 'kelompok', 'desa', 'santri', 'fgd_bk'].forEach(k => localStorage.removeItem('kc_' + k));
+    ['materi', 'kelompok', 'desa', 'santri', 'santri_cek', 'fgd_bk'].forEach(k => localStorage.removeItem('kc_' + k));
   } catch (e) {}
 }
 
@@ -305,6 +347,10 @@ const sbUsers = {
   // jalur baca hash makin kecil risikonya kalau database dikunci nanti.
   getAll: () => sbFetch('anggota?select=id,username,nama_lengkap,role,jabatan,status,kelompok_id,desa_id,akses_menu,akses_lintas,no_hp,created_at&order=created_at.asc'),
   getPending: () => sbFetch('anggota?status=eq.pending&select=id,username,nama_lengkap,role,kelompok_id,desa_id,created_at&order=created_at.asc'),
+  // Statistik Dashboard cuma butuh ANGKA jumlah akun & pendaftar — dulu menarik seluruh
+  // tabel anggota (358 baris ±158 KB) hanya untuk 2 angka. Sekarang header-only (±300 byte).
+  countAll: () => sbCount('anggota?select=id'),
+  countPending: () => sbCount('anggota?status=eq.pending&select=id'),
   approve: (id) => sbFetch(`anggota?id=eq.${id}`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) }),
   reject: (id) => sbFetch(`anggota?id=eq.${id}`, { method: 'PATCH', body: JSON.stringify({ status: 'rejected' }) }),
   delete: (id) => sbFetch(`anggota?id=eq.${id}`, { method: 'DELETE' }),
@@ -455,16 +501,31 @@ const sbSantri = {
   },
   getByKelompok: async (kelompokId) =>
     sbFetch(`santri?aktif=eq.true&select=${await kolomSantri()},kelas!inner(kelompok_id,jenjang,nama_kelas)&kelas.kelompok_id=eq.${kelompokId}&order=nama,id`),
-  // Di-cache localStorage 30 menit (lebih pendek drpd materi/kelompok/desa krn santri lebih
-  // sering diedit) — mutasi (insert/update/delete) di bawah otomatis hapus cache ini.
+  // Di-cache localStorage bertingkat (lihat LS_CACHE_TTL_SANTRI_* di atas). Mutasi
+  // (insert/update/delete) di bawah otomatis hapus cache ini.
   getAll: async () => {
-    const cached = lsCacheGet('santri', LS_CACHE_TTL_SHORT);
-    if (cached) return cached;
+    const cached = lsCacheGet('santri', LS_CACHE_TTL_SANTRI_MAX);
+    if (cached) {
+      const cekTerakhir = lsCacheGet('santri_cek') || 0;
+      // Baru dicek < 10 menit lalu → tidak perlu request apa pun.
+      if (Date.now() - cekTerakhir < LS_CACHE_TTL_SANTRI_CEK) return cached;
+      // Cek murah (±300 byte): jumlah baris di server masih sama dengan isi cache?
+      const jumlahServer = await sbCount('santri?aktif=eq.true&select=id');
+      if (jumlahServer !== null && jumlahServer === cached.length) {
+        lsCacheSet('santri_cek', Date.now());
+        return cached;
+      }
+      // Tidak bisa dipastikan (offline/proxy blokir HEAD) → pakai cache, JANGAN catat
+      // 'santri_cek' supaya cek dicoba lagi di pemanggilan berikutnya.
+      if (jumlahServer === null) return cached;
+      // Jumlah baris berubah → ada santri baru/keluar, lanjut tarik ulang penuh.
+    }
     // TANPA `limit`: sbFetch() sudah memaginasi GET lewat Range (1000 baris/halaman).
     // `limit=5000` dulu memasang batas keras di server — begitu santri aktif >5000,
     // baris sisanya hilang diam-diam dan semua hitungan kehadiran/generus jadi kurang.
     const data = await sbFetch(`santri?aktif=eq.true&select=${await kolomSantri()},kelas(id,kelompok_id,desa_id,jenjang,nama_kelas,kelompok(nama,desa_id))&order=nama,id`);
     lsCacheSet('santri', data);
+    lsCacheSet('santri_cek', Date.now());
     return data;
   },
   insert: (data) => sbFetch('santri', {
@@ -959,11 +1020,19 @@ const sbPengajianOverride = {
 
 const sbJamaah = {
   getByKelompok: (kid) => sbFetch(`jamaah?kelompok_id=eq.${kid}&aktif=eq.true&select=${KOLOM_JAMAAH}&order=nama,id`),
-  getByKelompokIds: (ids) => {
+  // `kolom` opsional: kalau pemanggil cuma butuh SATU kolom (mis. Dashboard yang hanya
+  // menghitung JUMLAH jamaah per kelompok), kirim 'kelompok_id'. Payload turun dari
+  // ±180 byte/baris jadi ±30 byte/baris (±83% hemat), hasil hitungan tetap sama.
+  getByKelompokIds: (ids, kolom) => {
     const list = [...new Set(ids)].filter(Boolean);
     if (!list.length) return Promise.resolve([]);
-    return sbFetch(`jamaah?kelompok_id=in.(${list.join(',')})&aktif=eq.true&select=${KOLOM_JAMAAH}&order=nama,id`);
+    const select = kolom || KOLOM_JAMAAH;
+    const order = kolom ? select : 'nama,id';
+    return sbFetch(`jamaah?kelompok_id=in.(${list.join(',')})&aktif=eq.true&select=${select}&order=${order}`);
   },
+  // Jumlah jamaah 1 kelompok sebagai ANGKA (±300 byte, header saja) — bukan seluruh baris.
+  // Return null kalau tidak bisa dipastikan (lihat sbCount).
+  countByKelompok: (kid) => sbCount(`jamaah?kelompok_id=eq.${kid}&aktif=eq.true&select=id`),
   insert: async (data) => {
     try { return await sbFetch('jamaah', { method:'POST', headers:{'Prefer':'return=representation'}, body: JSON.stringify(data) }); }
     catch(e) { if (e.message?.includes('409')) return [data]; throw e; }

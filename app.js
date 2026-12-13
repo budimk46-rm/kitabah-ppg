@@ -2583,10 +2583,16 @@ async function renderDashboard() {
 
   // Data yg TIDAK tergantung bulan dipilih — dimuat sekali saja.
   if (isAdmin) {
-    const [allUsers, allKelompok] = await Promise.all([SB.anggota.getAll(), SB.kelompok.getAll()]);
+    // Dulu menarik SELURUH tabel anggota (358 baris ±158 KB) cuma untuk menampilkan 2
+    // angka (total user & pendaftar pending). Sekarang pakai sbCount: 2 request
+    // header-only ±300 byte. Daftar user lengkap tetap ada di menu Kelola Pengguna.
+    const [jumlahUser, jumlahPending, allKelompok] = await Promise.all([
+      SB.anggota.countAll(),
+      SB.anggota.countPending(),
+      SB.kelompok.getAll(),
+    ]);
     App.cache.kelompok = allKelompok;
-    const pending = allUsers.filter(x => x.status === 'pending');
-    stats = { totalUser: allUsers.length, pending: pending.length, kelompok: allKelompok.length };
+    stats = { totalUser: jumlahUser || 0, pending: jumlahPending || 0, kelompok: allKelompok.length };
   }
   if (isDaerahTier) {
     scopeKelompok = App.cache.kelompok || (App.cache.kelompok = await SB.kelompok.getAll());
@@ -2622,7 +2628,9 @@ async function renderDashboard() {
     const scopeIds = scopeKelompok.map(k => k.id);
     const [allKonfirmasi, allJamaah] = await Promise.all([
       SB.konfirmasiPendataan.getByTahunAjaran(taAktif),
-      SB.jamaah.getByKelompokIds(scopeIds),
+      // Hanya kolom kelompok_id — di sini jamaah cuma dipakai untuk MENGHITUNG jumlah per
+      // kelompok, jadi tidak perlu menarik nama/alamat/dll (hemat ±83% payload).
+      SB.jamaah.getByKelompokIds(scopeIds, 'kelompok_id'),
     ]);
     if (!App.cache.allSantri) App.cache.allSantri = await SB.santri.getAll();
     const jamaahCountByKlp = {};
@@ -2635,13 +2643,18 @@ async function renderDashboard() {
       konfirmasiBelumList = scopeKelompok.filter(k => konfirmasiStatusByKlp[k.id] !== 'valid').map(k => k.nama);
     }
   } else if (u.role === 'pjp_kelompok' && u.kelompok_id) {
-    const [rows, jamaahList] = await Promise.all([
+    // Jumlah jamaah cukup ANGKA dari server (±300 byte) — dulu seluruh baris jamaah
+    // kelompok ini ditarik hanya untuk dibaca `.length`-nya.
+    const [rows, jumlahJamaahServer] = await Promise.all([
       SB.konfirmasiPendataan.getByKelompok(u.kelompok_id, taAktif),
-      SB.jamaah.getByKelompok(u.kelompok_id),
+      SB.jamaah.countByKelompok(u.kelompok_id),
     ]);
     if (!App.cache.allSantri) App.cache.allSantri = await SB.santri.getAll();
     konfirmasiRow = rows && rows.length ? rows[0] : null;
-    jumlahJamaahSkrg = (jamaahList||[]).length;
+    // null = hitungan tidak bisa dipastikan (offline/proxy) → pakai cara lama.
+    jumlahJamaahSkrg = jumlahJamaahServer === null
+      ? ((await SB.jamaah.getByKelompok(u.kelompok_id)) || []).length
+      : jumlahJamaahServer;
     jumlahGenerusSkrg = hitungJumlahGenerusKelompok(u.kelompok_id);
     konfirmasiPendataanStatus = statusKonfirmasiPendataan(konfirmasiRow, jumlahJamaahSkrg, jumlahGenerusSkrg);
   }
@@ -18922,13 +18935,19 @@ async function renderRekap() {
   const kelasList = sortKelas([...kelasListRaw, ...kelasGabungan]);
 
   // Roster santri per kelas — TIDAK tergantung bulan, fetch SEKALI saja.
+  // Satu request untuk SEMUA kelas (dulu 1 request per kelas → belasan round-trip).
   const santriListByKelas = {};
-  await Promise.all(kelasList.map(async k => {
-    const santriListAll = await SB.santri.getByKelas(k.id);
+  const santriSemuaKelas = kelasList.length
+    ? (await SB.santri.getByKelasIds(kelasList.map(k => k.id)) || [])
+    : [];
+  const santriPerKelas = {};
+  santriSemuaKelas.forEach(s => { if (s.kelas_id) (santriPerKelas[s.kelas_id] ||= []).push(s); });
+  kelasList.forEach(k => {
+    const santriListAll = santriPerKelas[k.id] || [];
     santriListByKelas[k.id] = k.desa_id
       ? santriListAll.filter(s => s.kelompok_asal_id === myKelompokId)
       : santriListAll;
-  }));
+  });
 
   const allMonths = [...SEM1_MONTHS, ...SEM2_MONTHS];
   const nowMonth = currentMonthName();
@@ -19633,8 +19652,13 @@ async function renderRekapDesa() {
   let santriAllGabByKelas = {};
   if (desaIdForGabungan) {
     kelasGabunganDesa = sortKelas(await SB.kelas.getByDesa(desaIdForGabungan) || []);
-    const santriGabArr = await Promise.all(kelasGabunganDesa.map(k => SB.santri.getByKelas(k.id)));
-    kelasGabunganDesa.forEach((k, i) => { santriAllGabByKelas[k.id] = santriGabArr[i] || []; });
+    // Satu request untuk SEMUA kelas gabungan desa (dulu 1 request per kelas).
+    // Isi & urutannya sama: getByKelasIds juga memakai `aktif=eq.true` + `order=nama,id`.
+    const gabIds = kelasGabunganDesa.map(k => k.id);
+    const santriGab = gabIds.length ? (await SB.santri.getByKelasIds(gabIds) || []) : [];
+    const santriGabPerKelas = {};
+    santriGab.forEach(s => { if (s.kelas_id) (santriGabPerKelas[s.kelas_id] ||= []).push(s); });
+    kelasGabunganDesa.forEach(k => { santriAllGabByKelas[k.id] = santriGabPerKelas[k.id] || []; });
   }
 
   // Data yg TERGANTUNG bulan (progress, materi belum-tuntas, pertemuan, absensi) — fetch
