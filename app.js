@@ -1930,7 +1930,6 @@ const NAV_ITEMS = {
     { id: 'live_chat', icon: chatIcon(), label: 'Live Chat' },
     { id: 'fgd_bk', icon: meetIcon(), label: 'Materi FGD - BK' },
     { id: 'kurikulum', icon: bookIcon(), label: 'Kurikulum', section: 'KONTEN & PEMBELAJARAN' },
-    { id: 'kelola_kelas', icon: cogIcon(), label: 'Kelola Kelas Generus' },
     { id: 'santri', icon: usersIcon(), label: 'Data Generus', section: 'DATA & KELOLA' },
     { id: 'data_bk', icon: alertIcon(), label: 'Data BK' },
     { id: 'sarpras', icon: boxIcon(), label: 'Data Sarpras' },
@@ -1953,7 +1952,6 @@ const NAV_ITEMS = {
     { id: 'live_chat', icon: chatIcon(), label: 'Live Chat' },
     { id: 'fgd_bk', icon: meetIcon(), label: 'Materi FGD - BK' },
     { id: 'kurikulum', icon: bookIcon(), label: 'Kurikulum', section: 'KONTEN & PEMBELAJARAN' },
-    { id: 'kelola_kelas', icon: cogIcon(), label: 'Kelola Kelas Generus' },
     { id: 'penilaian', icon: starIcon(), label: 'Penilaian Generus' },
     { id: 'santri', icon: usersIcon(), label: 'Data Generus', section: 'DATA & KELOLA' },
     { id: 'data_bk', icon: alertIcon(), label: 'Data BK' },
@@ -1979,7 +1977,6 @@ const NAV_ITEMS = {
     { id: 'live_chat', icon: chatIcon(), label: 'Live Chat' },
     { id: 'fgd_bk', icon: meetIcon(), label: 'Materi FGD - BK' },
     { id: 'kurikulum', icon: bookIcon(), label: 'Kurikulum', section: 'KONTEN & PEMBELAJARAN' },
-    { id: 'kelola_kelas', icon: cogIcon(), label: 'Kelola Kelas Generus' },
     { id: 'penilaian', icon: starIcon(), label: 'Penilaian Generus' },
     { id: 'santri', icon: usersIcon(), label: 'Data Generus', section: 'DATA & KELOLA' },
     { id: 'data_bk', icon: alertIcon(), label: 'Data BK' },
@@ -2061,7 +2058,6 @@ const NAV_ITEMS = {
     { id: 'live_chat', icon: chatIcon(), label: 'Live Chat' },
     { id: 'fgd_bk', icon: meetIcon(), label: 'Materi FGD - BK' },
     { id: 'kurikulum', icon: bookIcon(), label: 'Kurikulum', section: 'KONTEN & PEMBELAJARAN' },
-    { id: 'kelola_kelas', icon: cogIcon(), label: 'Kelola Kelas Generus' },
     { id: 'santri', icon: usersIcon(), label: 'Data Santri', section: 'DATA & KELOLA' },
     { id: 'data_bk', icon: alertIcon(), label: 'Data BK' },
     // Data Sarpras WAJIB ada di daftar ini: kartu "Menu Cepat" di dashboard sudah
@@ -2080,6 +2076,12 @@ const NAV_ITEMS = {
     { id: 'settings', icon: cogIcon(), label: 'Pengaturan' },
   ],
 };
+
+// Menu "Kelola Kelas Generus" cuma untuk pengelola kelas tingkat kelompok
+// (PJP Kelompok, Wali KBM, Guru Generus) + admin. Role monitoring (daerah/desa/
+// desa_view) & Pengelola Kelompok tidak perlu — walaupun akun lama masih menyimpan
+// 'kelola_kelas' di akses_menu/akses_lintas dari sebelum aturan ini berlaku.
+const KELOLA_KELAS_ROLES = ['admin', 'pjp_kelompok', 'wali_kbm', 'guru'];
 
 // Hitung menu apa saja yang boleh diakses user ini.
 // u.akses_menu = null/kosong -> pakai semua menu default role-nya.
@@ -2100,6 +2102,11 @@ function getAllowedMenuIds(u) {
   // Disimpan sebagai id sintetis "menu:level" atau "menu:desa:desaId", langsung dipakai apa adanya.
   if (u.akses_lintas) {
     u.akses_lintas.split(',').map(s => s.trim()).filter(Boolean).forEach(entry => allowed.add(entry));
+  }
+  // Kelola Kelas Generus dibatasi per role (lihat KELOLA_KELAS_ROLES di atas), termasuk
+  // tidak bisa "ditembus" lewat akses lintas peran maupun akses_menu peninggalan lama.
+  if (!KELOLA_KELAS_ROLES.includes(u.role)) {
+    [...allowed].filter(id => id === 'kelola_kelas' || id.startsWith('kelola_kelas:')).forEach(id => allowed.delete(id));
   }
   // Menu "User Tidak Aktif" khusus akun admin utama (Budi) — user lain (termasuk role admin/daerah/desa lainnya) tidak perlu ini
   if (u.username !== 'admin') allowed.delete('user_tidak_aktif');
@@ -2128,7 +2135,7 @@ function renderNav() {
       : level === 'kelompok' ? `Kelompok ${(App.cache.kelompok||[]).find(k=>k.id===scopeId)?.nama || scopeId || ''}`.trim()
       : 'Daerah';
     return { id: entry, icon: meta.icon, label: `${meta.label} (Level ${levelLabel})` };
-  }).filter(Boolean);
+  }).filter(item => item && allowed.has(item.id));
 
   document.getElementById('navUserName').textContent = u.nama_lengkap;
   document.getElementById('navUserRole').textContent = ROLE_LABELS[u.role] || u.role;
