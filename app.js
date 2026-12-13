@@ -7547,6 +7547,44 @@ function klasifikasiBK(h, total) {
   return { pct, tanpaPertemuan, isBK: tanpaPertemuan || (h * 2 < total) };
 }
 
+// ── Catatan BK: label & status turunan ───────────────────────────────────────
+// Satu definisi tampilan + satu fungsi status, dipakai UI dan skrip uji
+// (scripts/verify-catatan-bk.cjs mengekstrak statusCatatanBK() dari sini).
+// Kolom `hasil` sengaja diutamakan: catatan yang sudah ditutup tidak boleh
+// berubah status hanya karena ada solusi baru yang ditambahkan belakangan.
+const STATUS_CATATAN_BK = {
+  kosong:          { label: 'Belum diisi',     icon: '＋',  color: 'var(--ink-soft)', bg: 'var(--white)',      border: 'var(--line)' },
+  perlu_solusi:    { label: 'Perlu solusi',    icon: '🟡', color: '#8a6a24',         bg: 'var(--gold-soft)',  border: 'var(--gold)' },
+  minta_desa:      { label: 'Menunggu desa',   icon: '🔵', color: '#1d4ed8',         bg: '#e8efff',           border: '#bfd0f7' },
+  solusi_kelompok: { label: 'Solusi kelompok', icon: '🟢', color: 'var(--green)',    bg: 'var(--green-soft)', border: '#b7ddc3' },
+  minta_daerah:    { label: 'Menunggu daerah', icon: '🟣', color: '#6b21a8',         bg: '#f3e8ff',           border: '#d8b4fe' },
+  solusi_desa:     { label: 'Solusi desa',     icon: '🟢', color: 'var(--green)',    bg: 'var(--green-soft)', border: '#b7ddc3' },
+  solusi_daerah:   { label: 'Solusi daerah',   icon: '🟢', color: 'var(--green)',    bg: 'var(--green-soft)', border: '#b7ddc3' },
+  selesai:         { label: 'Selesai',         icon: '✅', color: 'var(--green)',    bg: 'var(--green-soft)', border: '#b7ddc3' },
+  belum_teratasi:  { label: 'Belum teratasi',  icon: '⚠️', color: 'var(--rose)',     bg: '#fdeaea',           border: '#f3c6c6' },
+};
+
+// Urutan prioritas: hasil (penutup) > solusi daerah > permintaan ke daerah >
+// solusi desa > permintaan ke desa > solusi kelompok > baru ada penyebab.
+function statusCatatanBK(c) {
+  if (!c) return 'kosong';
+  if (c.hasil === 'selesai' || c.hasil === 'belum_teratasi') return c.hasil;
+  if (c.solusi_daerah) return 'solusi_daerah';
+  if (c.minta_daerah) return 'minta_daerah';
+  if (c.solusi_desa) return 'solusi_desa';
+  if (c.minta_desa) return 'minta_desa';
+  if (c.solusi_kelompok) return 'solusi_kelompok';
+  return 'perlu_solusi';
+}
+
+// Teks kehadiran satu generus BK (dipakai tabel & modal catatan).
+function labelKehadiranBK(d) {
+  if (!d) return '-';
+  if (d.tanpaKelas) return 'belum masuk kelas';
+  if (d.tanpaPertemuan) return 'belum ada KBM';
+  return `${d.pct}% (${d.h}/${d.total})`;
+}
+
 async function renderDataBK() {
   const main = document.getElementById('mainContent');
   const u = App.user;
@@ -7579,6 +7617,16 @@ async function renderDataBK() {
   let catatanTerbuka = false;
   let catatanItems = [];   // disusun ulang setiap render()
   let catatanPenting = 0;  // jumlah catatan yang perlu tindakan (badge di tombol)
+
+  // ── Catatan BK per generus (tabel catatan_bk) ─────────────────────────────
+  // catatanMap  : santri_id → baris catatan_bk periode ini (satu request/bulan)
+  // catatanTersedia: false kalau tabel catatan_bk belum dibuat di database —
+  //               halaman Data BK tetap jalan, hanya kolom catatan dinonaktifkan.
+  let catatanMap = {};
+  let catatanTersedia = true;
+  let rekapCatatanTerbuka = false;
+  const bkBySantriId = {};          // santri_id → entri bkData (buka modal catatan)
+  let kategoriPenyebabCache = null; // saran penyebab dari Materi FGD - BK
 
   // Load data per kelompok
   const bkData = {}; // klpId → [{santri, kelas, pct, h, total}]
@@ -7676,6 +7724,33 @@ async function renderDataBK() {
 
   await loadBKData(selectedBulan);
 
+  // Indeks santri_id → entri bkData, supaya modal catatan bisa dibuka hanya dengan
+  // id santri (dipakai dari tabel level kelompok maupun daftar nama desa/daerah).
+  function indexBK() {
+    Object.keys(bkBySantriId).forEach(k => delete bkBySantriId[k]);
+    Object.values(bkData).forEach(list => (list || []).forEach(d => { bkBySantriId[d.santri.id] = d; }));
+  }
+
+  // Ambil catatan satu periode untuk SEMUA kelompok dalam cakupan user (1 request).
+  async function loadCatatan(bulan) {
+    catatanMap = {};
+    const ids = kelompokList.map(k => k.id);
+    if (!ids.length) { catatanTersedia = true; return; }
+    try {
+      const rows = await SB.catatanBK.getByPeriode(bulan, getTahunAjaran(), ids) || [];
+      rows.forEach(r => { catatanMap[r.santri_id] = r; });
+      catatanTersedia = true;
+    } catch (e) {
+      // Tabel belum dibuat / belum di-grant → fitur catatan dinonaktifkan, tapi
+      // halaman Data BK tetap tampil (jangan sampai seluruh menu ikut rusak).
+      catatanTersedia = false;
+      console.warn('catatan_bk tidak bisa dibaca:', e.message);
+    }
+  }
+
+  indexBK();
+  await loadCatatan(selectedBulan);
+
   // ── Detail nama generus per kelas (tombol "Detail Nama per Kelas") ─────────
   // Dipakai role kelompok, desa, dan daerah. Urutan tampilan:
   //   1) difilter/dikelompokkan per kelas dulu (Caberawit → Pra Nikah, "Belum Masuk
@@ -7714,12 +7789,13 @@ async function renderDataBK() {
             ${escHtml(kelasNama)}
             <span style="color:var(--ink-soft); font-weight:600; text-transform:none;">(${rows.length} generus)</span>
           </div>
-          <div class="table-wrap"><table style="width:100%; border-collapse:collapse; min-width:420px;">
+          <div class="table-wrap"><table style="width:100%; border-collapse:collapse; min-width:520px;">
             <thead><tr>
               <th style="padding:5px 6px; font-size:11px; color:#fff; width:34px; text-align:center;">No</th>
               <th style="padding:5px 8px; font-size:11px; color:#fff; text-align:left;">Nama Generus</th>
               <th style="padding:5px 6px; font-size:11px; color:#fff; width:46px; text-align:center;">L/P</th>
               <th style="padding:5px 8px; font-size:11px; color:#fff; text-align:left;">Nama Orang Tua</th>
+              <th style="padding:5px 8px; font-size:11px; color:#fff; text-align:left; width:120px;">Catatan BK</th>
             </tr></thead>
             <tbody>
               ${rows.map((d, i) => {
@@ -7729,6 +7805,7 @@ async function renderDataBK() {
                   <td style="padding:4px 8px; font-size:12.5px; font-weight:600; color:#111;">${escHtml(s.nama || '')}</td>
                   <td style="padding:4px 6px; font-size:11.5px; text-align:center; font-weight:700; color:${s.jenis_kel === 'L' ? '#1a6b3a' : '#a6483b'};">${escHtml(s.jenis_kel || '-')}</td>
                   <td style="padding:4px 8px; font-size:12px; color:#111;">${namaOrtuHtml(s)}</td>
+                  <td style="padding:4px 8px;">${catatanCellHtml(d)}</td>
                 </tr>`;
               }).join('')}
             </tbody>
@@ -7764,6 +7841,263 @@ async function renderDataBK() {
     }
     return `<div style="font-size:11.5px; color:var(--ink-soft); font-weight:700; margin-bottom:8px;">${detailInfoKlpHtml(klpId)}</div>
       ${detailKelasHtml(list)}`;
+  }
+
+  // ── Catatan BK: sel tabel + rekap (modal isi catatan ada di bawah) ─────────
+  // Hak isi mengikuti LEVEL user (tanpa role baru): petugas BK di tiap level
+  // memakai akun levelnya. Kelompok menulis penyebab + solusi kelompok, desa
+  // menambah solusi desa, daerah menambah solusi daerah. `desa_view` hanya lihat.
+  const bolehPenyebab = isKelompok || isAdmin;
+  const bolehSolusiDesa = u.role === 'desa' || isAdmin;
+  const bolehSolusiDaerah = isDaerah || isAdmin;
+
+  // Ringkasan solusi terakhir (yang paling tinggi levelnya) + PIC-nya.
+  function catatanSumberSolusi(c) {
+    if (!c) return { text: '', level: '', pic: '' };
+    if (c.solusi_daerah) return { text: c.solusi_daerah, level: 'Daerah', pic: c.pic_daerah };
+    if (c.solusi_desa) return { text: c.solusi_desa, level: 'Desa', pic: c.pic_desa };
+    if (c.solusi_kelompok) return { text: c.solusi_kelompok, level: 'Kelompok', pic: c.pic_kelompok };
+    return { text: '', level: '', pic: '' };
+  }
+
+  // Tombol/chip status catatan di baris generus.
+  function catatanCellHtml(d) {
+    if (!catatanTersedia) return '<span style="font-size:11px; color:var(--ink-soft);">—</span>';
+    const c = catatanMap[d.santri.id];
+    const st = statusCatatanBK(c);
+    const info = STATUS_CATATAN_BK[st];
+    const label = st === 'kosong' ? '＋ Catatan' : `${info.icon} ${info.label}`;
+    return `<button onclick="BK_bukaCatatan('${d.santri.id}')" title="${st === 'kosong' ? 'Isi catatan: penyebab, solusi, PIC' : 'Lihat / tambah catatan BK'}"
+      style="padding:3px 8px; font-size:10.5px; font-weight:800; line-height:1.5; white-space:nowrap; cursor:pointer; border-radius:20px;
+        border:1.5px solid ${info.border}; background:${info.bg}; color:${info.color};">${label}</button>`;
+  }
+
+  // Rekap semua catatan periode ini untuk cakupan user (desa/daerah/admin).
+  function rekapCatatanHtml() {
+    const rows = Object.values(catatanMap).map(c => ({ c, d: bkBySantriId[c.santri_id] }))
+      .sort((a, b) => (kelompokMap[a.c.kelompok_id]?.nama || '').localeCompare(kelompokMap[b.c.kelompok_id]?.nama || '')
+        || (a.c.nama_generus || '').localeCompare(b.c.nama_generus || ''));
+    if (!rows.length) {
+      return `<div class="card" style="text-align:center; padding:22px;">
+        <div style="font-size:22px; margin-bottom:6px;">💬</div>
+        <div style="font-size:13px; color:var(--ink-soft); font-weight:700;">Belum ada catatan BK di bulan ${escHtml(selectedBulan)} untuk cakupan ini.</div>
+      </div>`;
+    }
+    const body = rows.map(({ c, d }) => {
+      const info = STATUS_CATATAN_BK[statusCatatanBK(c)];
+      const sol = catatanSumberSolusi(c);
+      const sudahLolos = d ? '' : ' <span title="Bulan ini kehadirannya sudah tidak masuk BK" style="font-size:10.5px; color:var(--green); font-weight:700;">✅ sudah ≥50%</span>';
+      return `<tr style="border-bottom:1px solid var(--line);">
+        <td style="padding:5px 8px; font-size:11.5px; color:var(--ink-soft);">${escHtml(kelompokMap[c.kelompok_id]?.nama || c.kelompok_id || '-')}</td>
+        <td style="padding:5px 8px; font-size:12.5px; font-weight:600; color:#111;">${escHtml(c.nama_generus || '')}${sudahLolos}</td>
+        <td style="padding:5px 8px; font-size:11.5px; color:#111; max-width:220px;">${escHtml(c.penyebab || '-')}</td>
+        <td style="padding:5px 8px; font-size:11.5px; color:#111; max-width:220px;">${sol.text
+          ? `${escHtml(sol.text)}<div style="font-size:10.5px; color:var(--ink-soft);">${escHtml(sol.level)} · PIC: ${escHtml(sol.pic || '-')}</div>`
+          : '<i style="color:var(--ink-soft);">belum ada</i>'}</td>
+        <td style="padding:5px 8px;"><span style="display:inline-block; padding:2px 8px; border-radius:20px; font-size:10.5px; font-weight:800; white-space:nowrap; color:${info.color}; background:${info.bg}; border:1px solid ${info.border};">${info.icon} ${info.label}</span></td>
+        <td style="padding:5px 6px; text-align:center;">${d ? `<button class="btn btn-outline btn-sm" style="padding:2px 7px; font-size:10.5px;" onclick="BK_bukaCatatan('${c.santri_id}')">Buka</button>` : ''}</td>
+      </tr>`;
+    }).join('');
+    return `<div class="card" style="margin-bottom:14px; padding:0; overflow:hidden;">
+      <div style="background:var(--green); padding:9px 14px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+        <div style="color:#fff; font-weight:800; font-size:13px;">💬 Rekap Catatan BK — ${escHtml(selectedBulan)}</div>
+        <div style="color:rgba(255,255,255,.85); font-size:11.5px;">${rows.length} catatan</div>
+      </div>
+      <div class="table-wrap"><table style="width:100%; border-collapse:collapse; min-width:680px;">
+        <thead><tr style="background:var(--green-soft);">
+          <th style="padding:6px 8px; font-size:10.5px; text-align:left; color:var(--green);">Kelompok</th>
+          <th style="padding:6px 8px; font-size:10.5px; text-align:left; color:var(--green);">Nama Generus</th>
+          <th style="padding:6px 8px; font-size:10.5px; text-align:left; color:var(--green);">Penyebab</th>
+          <th style="padding:6px 8px; font-size:10.5px; text-align:left; color:var(--green);">Solusi terakhir</th>
+          <th style="padding:6px 8px; font-size:10.5px; text-align:left; color:var(--green);">Status</th>
+          <th style="padding:6px 8px; font-size:10.5px; text-align:center; color:var(--green); width:56px;">Aksi</th>
+        </tr></thead>
+        <tbody>${body}</tbody>
+      </table></div>
+    </div>`;
+  }
+
+  // ── Catatan BK: modal isi catatan (penyebab → solusi berjenjang → PIC) ────
+  // Saran penyebab diambil dari Materi FGD - BK (kolom masalah) + penyebab umum,
+  // supaya penulisan catatan konsisten dengan hasil rapat kerja bidang BK.
+  const PENYEBAB_UMUM = ['Sakit', 'Izin orang tua', 'Bekerja / bantu orang tua', 'Sekolah / mondok',
+    'Jauh / tidak ada transportasi', 'Tidak ada kabar', 'Sudah pindah / jarang pulang', 'Lainnya'];
+  async function daftarKategoriPenyebab() {
+    if (kategoriPenyebabCache) return kategoriPenyebabCache;
+    let dariFgd = [];
+    try {
+      const rows = await SB.fgdBk.getAll() || [];
+      dariFgd = [...new Set(rows.map(r => (r.masalah || '').trim()).filter(Boolean))].slice(0, 40);
+    } catch (e) { dariFgd = []; }
+    kategoriPenyebabCache = [...new Set([...dariFgd, ...PENYEBAB_UMUM])];
+    return kategoriPenyebabCache;
+  }
+
+  function modalCatatanHtml(d, c, kategori) {
+    c = c || {};
+    const s = d.santri || {};
+    const info = STATUS_CATATAN_BK[statusCatatanBK(c.santri_id ? c : null)];
+    const ro = 'disabled style="background:var(--cream-2); color:var(--ink-soft);"';
+    const ta = (id, val, boleh, ph, rows) => `<textarea id="${id}" rows="${rows || 3}" placeholder="${escHtml(ph || '')}" ${boleh ? '' : ro}>${escHtml(val || '')}</textarea>`;
+    const inp = (id, val, boleh, ph) => `<input id="${id}" value="${escHtml(val || '')}" placeholder="${escHtml(ph || '')}" ${boleh ? '' : ro}>`;
+    const tgl = (at) => at ? new Date(at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+    const sectionHead = (icon, title, sub, color) => `<div style="margin:14px 0 8px; padding-bottom:4px; border-bottom:1.5px solid var(--line);">
+        <div style="font-size:12px; font-weight:800; color:${color};">${icon} ${title}</div>
+        ${sub ? `<div style="font-size:11px; color:var(--ink-soft); line-height:1.45;">${sub}</div>` : ''}
+      </div>`;
+    const kelompokNama = kelompokMap[s.kelompok_asal_id || (d.kelas && d.kelas.kelompok_id)]?.nama || '-';
+    const belumAda = !c.santri_id;
+
+    return `
+      <div style="background:var(--cream-2); border-radius:8px; padding:10px 12px; font-size:11.5px; color:#111; line-height:1.65; margin-bottom:4px;">
+        <div><b>${escHtml(s.nama || '')}</b> · ${escHtml(d.kelasNama || '-')} · ${escHtml(s.jenis_kel || '-')}</div>
+        <div>Kehadiran ${escHtml(selectedBulan)}: <b style="color:var(--rose);">${escHtml(labelKehadiranBK(d))}</b> · Kelompok ${escHtml(kelompokNama)}</div>
+        <div>Status catatan: <b style="color:${info.color};">${info.icon} ${info.label}</b></div>
+      </div>
+      ${belumAda && !bolehPenyebab ? `<div style="background:#fdf3dd; border-radius:8px; padding:9px 12px; font-size:11.5px; color:#8a6a24; line-height:1.5; margin-top:8px;">
+        ℹ️ Catatan belum dibuat. Penyebab diisi oleh user level kelompok lebih dulu — setelah itu desa/daerah bisa menambah solusi di sini.
+      </div>` : ''}
+
+      ${sectionHead('🏘️', 'Kelompok — penyebab & solusi', 'Penyebab wajib diisi. Solusi + PIC diisi kalau kelompok sudah punya jalan keluarnya.', 'var(--rose)')}
+      <div class="form-group"><label>Kategori penyebab (saran)</label>
+        <input id="bkCKategori" list="bkCKategoriList" value="${escHtml(c.kategori_penyebab || '')}" placeholder="Ketik atau pilih dari saran" ${bolehPenyebab ? '' : ro}>
+        <datalist id="bkCKategoriList">${kategori.map(k => `<option value="${escHtml(k)}"></option>`).join('')}</datalist>
+      </div>
+      <div class="form-group"><label>Penyebab</label>${ta('bkCPenyebab', c.penyebab, bolehPenyebab, 'Contoh: sakit 2 minggu, ikut orang tua kerja ke luar kota…', 3)}</div>
+      <div class="form-group"><label>Solusi kelompok</label>${ta('bkCSolusiKlp', c.solusi_kelompok, bolehPenyebab, 'Contoh: dijemput pengurus tiap KBM, orang tua dihubungi…', 2)}</div>
+      <div class="form-group"><label>PIC solusi kelompok</label>${inp('bkCPicKlp', c.pic_kelompok, bolehPenyebab, 'Nama yang mengerjakan solusi')}</div>
+      <label style="display:flex; gap:8px; align-items:flex-start; font-size:12px; color:#111; margin-bottom:2px;">
+        <input type="checkbox" id="bkCMintaDesa" ${c.minta_desa ? 'checked' : ''} ${bolehPenyebab ? '' : 'disabled'} style="margin-top:2px;">
+        <span>Belum dapat solusi → <b>minta bantuan Desa</b> (masuk antrean desa)</span>
+      </label>
+      ${c.diisi_nama ? `<div style="font-size:10.5px; color:var(--ink-soft); margin-top:4px;">Diisi: ${escHtml(c.diisi_nama)}${c.diisi_at ? ' · ' + escHtml(tgl(c.diisi_at)) : ''}</div>` : ''}
+
+      ${sectionHead('🏢', 'Desa — tambahan solusi', 'Diisi kalau kelompok belum menemukan solusi.', 'var(--green)')}
+      <div class="form-group"><label>Solusi desa</label>${ta('bkCSolusiDesa', c.solusi_desa, bolehSolusiDesa, 'Solusi dari tingkat desa…', 2)}</div>
+      <div class="form-group"><label>PIC solusi desa</label>${inp('bkCPicDesa', c.pic_desa, bolehSolusiDesa, 'Nama PIC tingkat desa')}</div>
+      <label style="display:flex; gap:8px; align-items:flex-start; font-size:12px; color:#111; margin-bottom:2px;">
+        <input type="checkbox" id="bkCMintaDaerah" ${c.minta_daerah ? 'checked' : ''} ${bolehSolusiDesa ? '' : 'disabled'} style="margin-top:2px;">
+        <span>Desa belum dapat solusi → <b>naikkan ke Daerah</b></span>
+      </label>
+
+      ${sectionHead('🏛️', 'Daerah — solusi akhir & penutup', 'Diisi kalau desa juga belum menemukan solusi. Sekaligus menutup catatan.', '#6b21a8')}
+      <div class="form-group"><label>Solusi daerah</label>${ta('bkCSolusiDaerah', c.solusi_daerah, bolehSolusiDaerah, 'Solusi dari tingkat daerah…', 2)}</div>
+      <div class="form-group"><label>PIC solusi daerah</label>${inp('bkCPicDaerah', c.pic_daerah, bolehSolusiDaerah, 'Nama PIC tingkat daerah')}</div>
+      <div class="form-group"><label>Hasil</label>
+        <select id="bkCHasil" ${bolehSolusiDaerah ? '' : ro}>
+          <option value="">— masih berjalan —</option>
+          <option value="selesai" ${c.hasil === 'selesai' ? 'selected' : ''}>Selesai (solusi sudah dijalankan)</option>
+          <option value="belum_teratasi" ${c.hasil === 'belum_teratasi' ? 'selected' : ''}>Belum teratasi</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Catatan hasil (opsional)</label>${ta('bkCHasilCatatan', c.hasil_catatan, bolehSolusiDaerah, 'Contoh: sudah dijemput 2x, kehadiran naik jadi 80%', 2)}</div>
+      ${c.diubah_nama ? `<div style="font-size:10.5px; color:var(--ink-soft);">Terakhir diubah: ${escHtml(c.diubah_nama)}${c.diubah_at ? ' · ' + escHtml(tgl(c.diubah_at)) : ''}</div>` : ''}
+    `;
+  }
+
+  async function bukaModalCatatan(d) {
+    const s = d.santri || {};
+    const c = catatanMap[s.id] || null;
+    const kategori = await daftarKategoriPenyebab();
+    let el = document.getElementById('bkCatatanModal');
+    if (!el) { el = document.createElement('div'); el.id = 'bkCatatanModal'; el.className = 'modal-overlay'; document.body.appendChild(el); }
+    const bolehSimpan = bolehPenyebab || bolehSolusiDesa || bolehSolusiDaerah;
+    el.innerHTML = `<div class="modal" style="max-width:560px;">
+      <div class="modal-head">
+        <h3 class="modal-title">Catatan BK — ${escHtml(s.nama || '')}</h3>
+        <button class="modal-close" onclick="closeModal('bkCatatanModal')">✕</button>
+      </div>
+      <div class="modal-body">${modalCatatanHtml(d, c, kategori)}</div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" onclick="closeModal('bkCatatanModal')">Tutup</button>
+        ${bolehSimpan ? '<button class="btn btn-green" id="bkCatatanSave">Simpan</button>' : ''}
+      </div>
+    </div>`;
+    const btnSimpan = document.getElementById('bkCatatanSave');
+    if (btnSimpan) btnSimpan.onclick = () => simpanCatatan(d);
+    openModal('bkCatatanModal');
+  }
+
+  // Simpan: hanya kolom milik level user yang dikirim (upsert merge-duplicates
+  // tidak menimpa kolom level lain). PIC wajib kalau solusi diisi.
+  async function simpanCatatan(d) {
+    const s = d.santri || {};
+    const lama = catatanMap[s.id] || null;
+    const val = (id) => (document.getElementById(id)?.value || '').trim();
+    const cek = (id) => !!document.getElementById(id)?.checked;
+    // Identitas ASLI — saat desa/daerah memakai akses lintas peran, App.user
+    // "dipinjam" jadi role kelompok; jejak catatan tetap mencatat orang aslinya.
+    const aku = App.realUser || u;
+    const payload = {};
+
+    if (bolehPenyebab) {
+      const penyebab = val('bkCPenyebab');
+      if (!lama && !penyebab) { showToast('Penyebab wajib diisi lebih dulu', true); return; }
+      payload.kategori_penyebab = val('bkCKategori') || null;
+      payload.penyebab = penyebab || null;
+      payload.solusi_kelompok = val('bkCSolusiKlp') || null;
+      payload.pic_kelompok = val('bkCPicKlp') || null;
+      if (payload.solusi_kelompok && !payload.pic_kelompok) { showToast('PIC solusi kelompok wajib diisi', true); return; }
+      const mintaDesa = cek('bkCMintaDesa') && !payload.solusi_kelompok;
+      payload.minta_desa = mintaDesa;
+      payload.minta_desa_at = mintaDesa
+        ? ((lama && lama.minta_desa) ? (lama.minta_desa_at || new Date().toISOString()) : new Date().toISOString())
+        : null;
+    }
+    if (bolehSolusiDesa) {
+      const solDesa = val('bkCSolusiDesa');
+      if (solDesa && !val('bkCPicDesa')) { showToast('PIC solusi desa wajib diisi', true); return; }
+      payload.solusi_desa = solDesa || null;
+      payload.pic_desa = val('bkCPicDesa') || null;
+      const mintaDaerah = cek('bkCMintaDaerah') && !solDesa;
+      payload.minta_daerah = mintaDaerah;
+      payload.minta_daerah_at = mintaDaerah
+        ? ((lama && lama.minta_daerah) ? (lama.minta_daerah_at || new Date().toISOString()) : new Date().toISOString())
+        : null;
+    }
+    if (bolehSolusiDaerah) {
+      const solDaerah = val('bkCSolusiDaerah');
+      if (solDaerah && !val('bkCPicDaerah')) { showToast('PIC solusi daerah wajib diisi', true); return; }
+      payload.solusi_daerah = solDaerah || null;
+      payload.pic_daerah = val('bkCPicDaerah') || null;
+      payload.hasil = val('bkCHasil') || null;
+      payload.hasil_catatan = payload.hasil ? (val('bkCHasilCatatan') || null) : null;
+    }
+    if (!lama && !bolehPenyebab) { showToast('Catatan dibuat oleh kelompok lebih dulu', true); return; }
+
+    if (!lama) {
+      const klpId = s.kelompok_asal_id || (d.kelas && d.kelas.kelompok_id) || null;
+      payload.santri_id = s.id;
+      payload.nama_generus = s.nama || '(tanpa nama)';
+      payload.kelompok_id = klpId;
+      payload.desa_id = kelompokMap[klpId]?.desa_id || null;
+      payload.bulan = selectedBulan;
+      payload.tahun_ajaran = getTahunAjaran();
+      payload.diisi_oleh = aku.id || null;
+      payload.diisi_nama = aku.nama_lengkap || aku.username || null;
+      payload.diisi_at = new Date().toISOString();
+    } else {
+      payload.diubah_oleh = aku.id || null;
+      payload.diubah_nama = aku.nama_lengkap || aku.username || null;
+      payload.diubah_at = new Date().toISOString();
+    }
+
+    const btn = document.getElementById('bkCatatanSave');
+    if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan…'; }
+    try {
+      const hasil = await SB.catatanBK.upsert(payload);
+      const baris = Array.isArray(hasil) ? hasil[0] : hasil;
+      catatanMap[s.id] = { ...(lama || {}), ...payload, ...(baris || {}) };
+      logActivity('catatan_bk', 'Data BK',
+        `${lama ? 'Perbarui' : 'Isi'} catatan BK: ${s.nama || ''} (${selectedBulan} ${getTahunAjaran()})`);
+      if (btn) btn.textContent = 'Tersimpan ✓';
+      showToast('Catatan BK tersimpan');
+      closeModal('bkCatatanModal');
+      render();
+    } catch (e) {
+      showToast('Gagal menyimpan catatan: ' + (e.message || 'coba lagi'), true);
+      if (btn) { btn.disabled = false; btn.textContent = 'Simpan'; }
+    }
   }
 
   // Label tombol Catatan (badge angka = jumlah catatan yang perlu tindakan).
@@ -7832,6 +8166,19 @@ async function renderDataBK() {
     const totalTanpaKelas = allBK.filter(d => d.tanpaKelas).length;
     const totalTanpaPertemuan = allBK.filter(d => d.tanpaPertemuan && !d.tanpaKelas).length;
 
+    // Statistik catatan BK — status SELALU diturunkan dari isi kolom
+    // (statusCatatanBK), jadi angkanya tidak mungkin beda dengan chip di tabel.
+    const stCat = { belum: 0, perlu: 0, desa: 0, daerah: 0, selesai: 0, lain: 0 };
+    allBK.forEach(d => {
+      const st = statusCatatanBK(catatanMap[d.santri.id]);
+      if (st === 'kosong') stCat.belum++;
+      else if (st === 'perlu_solusi') stCat.perlu++;
+      else if (st === 'minta_desa') stCat.desa++;
+      else if (st === 'minta_daerah') stCat.daerah++;
+      else if (st === 'selesai') stCat.selesai++;
+      else stCat.lain++;
+    });
+
     const scopeLabel = isKelompok ? (kelompokMap[u.kelompok_id]?.nama||'') : isDesa ? (DESA_NAMA_MAP[u.desa_id]||'Desa') : 'Daerah Sidoarjo Utara';
 
     // ── Catatan halaman ─────────────────────────────────────────────────────
@@ -7848,6 +8195,13 @@ async function renderDataBK() {
     if (!isKelompok) {
       catatanItems.push(`<div style="background:var(--cream-2); border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:12px; color:var(--ink-soft); line-height:1.6;">
         👁️ Mau lihat nama generus BK per kelas? Klik tombol <b>Detail</b> di baris kelompok yang dituju. Rinciannya hanya dibuka untuk kelompok itu — tidak semua kelompok sekaligus, jadi halaman tetap ringkas.
+      </div>`);
+    }
+    if (catatanTersedia) {
+      catatanItems.push(`<div style="background:var(--cream-2); border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:12px; color:var(--ink-soft); line-height:1.6;">
+        💬 <b>Catatan BK</b> = penjelasan kenapa kehadiran generus di bawah 50%: <b>penyebab</b>, <b>solusi</b>, dan <b>PIC</b> pengerjanya. Diisi user level kelompok.
+        Kalau kelompok belum dapat solusi, centang <b>minta bantuan Desa</b>; kalau desa juga belum, naikkan ke <b>Daerah</b>. Desa/daerah menambah solusi di catatan yang sama, lalu menandai
+        <b>Selesai</b> atau <b>Belum teratasi</b>. Catatan disimpan per bulan (${escHtml(selectedBulan)} ${getTahunAjaran()}) dan <b>tidak mengubah</b> angka kehadiran.
       </div>`);
     }
     catatanPenting = 0;
@@ -7885,20 +8239,22 @@ async function renderDataBK() {
           </div>
           ${kartuTanpaKelas ? '<div style="font-size:11.5px; color:#8a6a24; font-weight:700; margin-bottom:8px; line-height:1.4;">⚠️ Generus ini belum masuk kelas mana pun, jadi belum ada KBM yang bisa diikuti — otomatis masuk kategori BK. Segera tempatkan ke kelas lewat menu Kelola Kelas.</div>' : ''}
           ${kelasTanpaPertemuan ? '<div style="font-size:11.5px; color:var(--rose); font-weight:700; margin-bottom:8px; line-height:1.4;">⚠️ Kelas ini belum punya pertemuan bulan ini — seluruh generusnya otomatis masuk BK.</div>' : ''}
-          <div class="table-wrap"><table style="width:100%; border-collapse:collapse;">
+          <div class="table-wrap"><table style="width:100%; border-collapse:collapse; min-width:480px;">
             <thead><tr style="background:var(--rose);">
               <th style="color:#fff; padding:6px; font-size:11px; width:30px;">No</th>
               <th style="color:#fff; padding:6px 8px; font-size:11px; text-align:left;">Nama</th>
               <th style="color:#fff; padding:6px; font-size:11px; text-align:center;">L/P</th>
               <th style="color:#fff; padding:6px; font-size:11px; text-align:center;">Pertemuan KBM</th>
               <th style="color:#fff; padding:6px 8px; font-size:11px; text-align:center;">Kehadiran</th>
+              <th style="color:#fff; padding:6px 8px; font-size:11px; text-align:left; width:130px;">Catatan BK</th>
             </tr></thead>
             <tbody>${list.map((d, i) => `<tr style="border-bottom:1px solid var(--line);">
               <td style="padding:5px 6px; font-size:12px; text-align:center;">${i+1}</td>
               <td style="padding:5px 8px; font-size:13px; font-weight:600; color:#111;">${escHtml(d.santri.nama)}</td>
               <td style="padding:5px 6px; font-size:12px; text-align:center; font-weight:700; color:${d.santri.jenis_kel==='L'?'#1a6b3a':'#a6483b'};">${d.santri.jenis_kel}</td>
               <td style="padding:5px 6px; font-size:12px; text-align:center; color:${d.tanpaPertemuan?'var(--ink-soft)':'inherit'};">${d.tanpaPertemuan ? 'belum ada' : d.total+'x'}</td>
-              <td style="padding:5px 8px; font-size:12px; text-align:center; font-weight:800; color:${d.tanpaKelas ? '#8a6a24' : 'var(--rose)'};">${d.tanpaKelas ? 'belum masuk kelas' : d.tanpaPertemuan ? 'belum ada KBM' : `${d.pct}% (${d.h}/${d.total})`}</td>
+              <td style="padding:5px 8px; font-size:12px; text-align:center; font-weight:800; color:${d.tanpaKelas ? '#8a6a24' : 'var(--rose)'};">${labelKehadiranBK(d)}</td>
+              <td style="padding:5px 8px;">${catatanCellHtml(d)}</td>
             </tr>`).join('')}</tbody>
           </table></div>
         </div>`;
@@ -8000,13 +8356,22 @@ async function renderDataBK() {
         </div>
       </div>
 
+      ${catatanTersedia ? '' : `<div style="background:#fdf3dd; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:12px; color:#8a6a24; line-height:1.6;">
+        ⚠️ Fitur <b>Catatan BK</b> belum aktif: tabel <code>catatan_bk</code> belum ada / belum bisa diakses. Jalankan <code>db/catatan-bk.sql</code> di Supabase SQL Editor, lalu muat ulang aplikasi. Data BK tetap tampil seperti biasa.
+      </div>`}
+
       <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
         <button class="btn btn-outline btn-sm" onclick="BK_toggleCatatan(this)">${labelCatatanBtn()}</button>
+        ${catatanTersedia ? `<button class="btn btn-green btn-sm" onclick="BK_toggleRekap(this)">${rekapCatatanTerbuka ? '✕ Tutup Rekap Catatan' : '💬 Rekap Catatan'}</button>` : ''}
         ${isKelompok ? `<button class="btn btn-danger btn-sm" onclick="BK_toggleDetailNama(this)">${detailTerbukaKlp[u.kelompok_id] ? '✕ Sembunyikan Detail Nama' : '👁️ Detail Nama per Kelas'}</button>` : ''}
       </div>
 
       <div id="bkCatatanPanel" style="display:${catatanTerbuka ? 'block' : 'none'}; margin-bottom:14px;">
         ${catatanTerbuka ? catatanPanelHtml() : ''}
+      </div>
+
+      <div id="bkRekapPanel" style="display:${rekapCatatanTerbuka ? 'block' : 'none'}; margin-bottom:14px;">
+        ${rekapCatatanTerbuka ? rekapCatatanHtml() : ''}
       </div>
 
       <div id="bkDetailPanel" style="display:${detailTerbukaKlp[u.kelompok_id] ? 'block' : 'none'}; margin-bottom:16px;">
@@ -8018,6 +8383,14 @@ async function renderDataBK() {
         <div class="stat-card"><div class="stat-num" style="color:#1a6b3a;">${totalL}</div><div class="stat-label">Laki-laki</div></div>
         <div class="stat-card"><div class="stat-num" style="color:#a6483b;">${totalP}</div><div class="stat-label">Perempuan</div></div>
       </div>
+
+      ${catatanTersedia ? `<div class="stat-grid" style="margin-bottom:16px;">
+        <div class="stat-card"><div class="stat-num" style="color:var(--ink-soft);">${stCat.belum}</div><div class="stat-label">Belum ada catatan</div></div>
+        <div class="stat-card"><div class="stat-num" style="color:#ca8a04;">${stCat.perlu}</div><div class="stat-label">Perlu solusi</div></div>
+        <div class="stat-card"><div class="stat-num" style="color:#2563eb;">${stCat.desa}</div><div class="stat-label">Menunggu desa</div></div>
+        <div class="stat-card"><div class="stat-num" style="color:#6b21a8;">${stCat.daerah}</div><div class="stat-label">Menunggu daerah</div></div>
+        <div class="stat-card"><div class="stat-num" style="color:var(--green);">${stCat.selesai}</div><div class="stat-label">Selesai</div></div>
+      </div>` : ''}
 
       <div style="margin-bottom:16px;">${bulanChips}</div>
 
@@ -8074,10 +8447,31 @@ async function renderDataBK() {
     if (el) el.innerHTML = labelCatatanBtn();
   };
 
+  // Buka modal catatan BK untuk satu generus (dipanggil dari chip di tabel).
+  window.BK_bukaCatatan = async (santriId) => {
+    if (!catatanTersedia) { showToast('Tabel catatan_bk belum dibuat di database', true); return; }
+    const d = bkBySantriId[santriId];
+    if (!d) { showToast('Data generus tidak ditemukan — muat ulang halaman', true); return; }
+    await bukaModalCatatan(d);
+  };
+
+  // Buka/tutup panel rekap catatan (semua catatan periode ini dalam cakupan user).
+  window.BK_toggleRekap = (el) => {
+    rekapCatatanTerbuka = !rekapCatatanTerbuka;
+    const panel = document.getElementById('bkRekapPanel');
+    if (panel) {
+      panel.innerHTML = rekapCatatanTerbuka ? rekapCatatanHtml() : '';
+      panel.style.display = rekapCatatanTerbuka ? 'block' : 'none';
+    }
+    if (el) el.textContent = rekapCatatanTerbuka ? '✕ Tutup Rekap Catatan' : '💬 Rekap Catatan';
+  };
+
   window.BK_setBulan = async (b) => {
     selectedBulan = b;
     main.innerHTML = '<div style="padding:40px; text-align:center;"><div class="spinner dark"></div></div>';
     await loadBKData(b);
+    indexBK();
+    await loadCatatan(b);
     render();
   };
 

@@ -1164,6 +1164,29 @@ const sbKonfirmasiPendataan = {
   }),
 };
 
+// ============ CATATAN BK (penyebab, solusi berjenjang, PIC) ============
+// Satu baris per (santri, bulan, tahun_ajaran) — lihat db/catatan-bk.sql.
+// Penyebab + solusi kelompok diisi level kelompok; desa & daerah menambah solusi
+// mereka sendiri di baris yang sama (upsert ke constraint unik yang sama).
+const sbCatatanBK = {
+  // Satu request per periode untuk SEMUA kelompok dalam cakupan user (bukan per
+  // baris generus). kelompok_id bertipe text ('K01'), jadi harus dikutip.
+  getByPeriode: (bulan, ta, kelompokIds) => {
+    const ids = [...new Set(Array.isArray(kelompokIds) ? kelompokIds : [kelompokIds])].filter(Boolean);
+    if (!ids.length) return Promise.resolve([]);
+    const inList = ids.map(id => `"${id}"`).join(',');
+    return sbFetch(`catatan_bk?bulan=eq.${encodeURIComponent(bulan)}&tahun_ajaran=eq.${encodeURIComponent(ta)}&kelompok_id=in.(${inList})&select=*&order=kelompok_id,nama_generus`);
+  },
+  // Sekaligus dipakai untuk baris baru & pembaruan (merge-duplicates hanya
+  // menimpa kolom yang dikirim, kolom lain tetap).
+  upsert: (data) => sbFetch('catatan_bk?on_conflict=santri_id,bulan,tahun_ajaran', {
+    method: 'POST',
+    headers: { 'Prefer': 'resolution=merge-duplicates,return=representation' },
+    body: JSON.stringify(data),
+  }),
+  delete: (id) => sbFetch(`catatan_bk?id=eq.${id}`, { method: 'DELETE' }),
+};
+
 // Materi FGD - BK: referensi hasil Rapat Kerja Bidang BK (masalah/solusi/program kerja),
 // isinya statis (tidak diedit lewat app) jadi di-cache localStorage 6 jam spt materi kurikulum.
 const sbFgdBk = {
@@ -1234,6 +1257,7 @@ window.SB = {
   penerobosanDesa: sbPenerobosanDesa,
   formSubmissions: sbFormSubmissions,
   konfirmasiPendataan: sbKonfirmasiPendataan,
+  catatanBK: sbCatatanBK,
   fgdBk: sbFgdBk,
   clearLocalCache: lsCacheClear,
 };
