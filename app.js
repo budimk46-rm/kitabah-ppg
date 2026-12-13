@@ -5665,13 +5665,15 @@ async function renderKelolaKelas() {
     };
     const targetTingkatan = jenjangToTingkatan[kls.jenjang] || null;
 
-    // Load semua santri dari kelompok ini (dari semua kelas)
+    // Load semua santri dari kelompok ini (dari semua kelas) — SATU request untuk
+    // semua kelas (dulu 1 request per kelas; tiap respons ±1,1 KB header).
     const allKelasKlp = await SB.kelas.getByKelompok(selectedKelompokId);
-    let santriPool = [];
-    for (const k of allKelasKlp) {
-      const s = await SB.santri.getByKelas(k.id);
-      santriPool = [...santriPool, ...s.map(x => ({...x, _fromKelas: k.nama_kelas || k.jenjang}))];
-    }
+    const kelasNamaById = {};
+    allKelasKlp.forEach(k => { kelasNamaById[k.id] = k.nama_kelas || k.jenjang; });
+    const santriSemuaKelasKlp = allKelasKlp.length
+      ? (await SB.santri.getByKelasIds(allKelasKlp.map(k => k.id)) || [])
+      : [];
+    let santriPool = santriSemuaKelasKlp.map(x => ({ ...x, _fromKelas: kelasNamaById[x.kelas_id] || '' }));
 
     // Juga cek santri yang sudah di kelas gabungan lain tapi dari kelompok ini
     const santriGabungan = santriList.filter(s => s.kelompok_asal_id === selectedKelompokId);
@@ -6124,11 +6126,13 @@ async function renderDaftarKelas() {
   if (!App.cache.kelompok) App.cache.kelompok = await SB.kelompok.getAll();
   const allKlp = App.cache.kelompok || [];
 
-  // Load kelas per kelompok
+  // Load kelas per kelompok — SATU request untuk semua kelompok (dulu 31 request
+  // berurutan; tiap respons membawa ±1,1 KB header).
   const kelasPerKlp = {};
-  await Promise.all(allKlp.map(async klp => {
-    kelasPerKlp[klp.id] = sortKelas(await SB.kelas.getByKelompok(klp.id));
-  }));
+  const semuaKelasDaftar = allKlp.length ? (await SB.kelas.getByKelompokIds(allKlp.map(k => k.id)) || []) : [];
+  allKlp.forEach(klp => { kelasPerKlp[klp.id] = []; });
+  semuaKelasDaftar.forEach(k => { (kelasPerKlp[k.kelompok_id] ||= []).push(k); });
+  allKlp.forEach(klp => { kelasPerKlp[klp.id] = sortKelas(kelasPerKlp[klp.id] || []); });
 
   // Group by desa
   const desaMap = {};
@@ -7587,16 +7591,38 @@ async function renderDataBK() {
     const unassignedByKlp = {}; // klpId → [santri]
     unassignedAll.forEach(s => { (unassignedByKlp[s.kelompok_asal_id] ||= []).push(s); });
 
-    // Fase 1: kumpulkan kelas + pertemuan + santri per kelompok (paralel, belum ambil absensi)
-    const klpMeta = await Promise.all(kelompokList.map(async klp => {
-      let kelasList = sortKelas(await SB.kelas.getByKelompok(klp.id));
-      if (klp.desa_id) {
-        const gabungan = await SB.kelas.getByDesa(klp.desa_id) || [];
-        kelasList = [...kelasList, ...gabungan.map(g => ({...g, _isGab: true}))];
-      }
-      const kelasMeta = await Promise.all(kelasList.map(async kls => {
-        const ptList = (await SB.pertemuan.getByKelas(kls.id, getTahunAjaran())).filter(p => p.bulan === bulan);
-        let santriList = await SB.santri.getByKelas(kls.id);
+    // Fase 1: kumpulkan kelas + pertemuan + santri untuk SEMUA kelompok sekaligus
+    // (dulu: 1 request per kelompok, lalu 2 request per kelas — ratusan round-trip
+    // hanya untuk membuka halaman ini; tiap respons membawa ±1,1 KB header).
+    const klpIdsBk = kelompokList.map(k => k.id);
+    const desaIdsBk = [...new Set(kelompokList.map(k => k.desa_id).filter(Boolean))];
+    const [kelasOwnBk, kelasGabArrBk] = await Promise.all([
+      klpIdsBk.length ? SB.kelas.getByKelompokIds(klpIdsBk) : Promise.resolve([]),
+      Promise.all(desaIdsBk.map(d => SB.kelas.getByDesa(d).catch(() => []))),
+    ]);
+    const kelasOwnByKlp = {};
+    (kelasOwnBk || []).forEach(k => { (kelasOwnByKlp[k.kelompok_id] ||= []).push(k); });
+    const kelasGabByDesa = {};
+    desaIdsBk.forEach((d, i) => { kelasGabByDesa[d] = kelasGabArrBk[i] || []; });
+    const kelasPerKlpBk = {};
+    kelompokList.forEach(klp => {
+      const own = sortKelas(kelasOwnByKlp[klp.id] || []);
+      const gab = klp.desa_id ? (kelasGabByDesa[klp.desa_id] || []).map(g => ({ ...g, _isGab: true })) : [];
+      kelasPerKlpBk[klp.id] = [...own, ...gab];
+    });
+    const semuaKelasIdsBk = [...new Set(Object.values(kelasPerKlpBk).flat().map(k => k.id))];
+    const [semuaPtBk, semuaSantriBk] = await Promise.all([
+      semuaKelasIdsBk.length ? SB.pertemuan.getByKelasIds(semuaKelasIdsBk, getTahunAjaran(), bulan) : Promise.resolve([]),
+      semuaKelasIdsBk.length ? SB.santri.getByKelasIds(semuaKelasIdsBk) : Promise.resolve([]),
+    ]);
+    const ptByKelasBk = {};
+    (semuaPtBk || []).forEach(p => { (ptByKelasBk[p.kelas_id] ||= []).push(p); });
+    const santriByKelasBk = {};
+    (semuaSantriBk || []).forEach(s => { if (s.kelas_id) (santriByKelasBk[s.kelas_id] ||= []).push(s); });
+    const klpMeta = kelompokList.map(klp => {
+      const kelasMeta = kelasPerKlpBk[klp.id].map(kls => {
+        const ptList = (ptByKelasBk[kls.id] || []).filter(p => p.bulan === bulan);
+        let santriList = santriByKelasBk[kls.id] || [];
         if (kls._isGab) santriList = santriList.filter(s => s.kelompok_asal_id === klp.id);
         // Kelas TANPA pertemuan bulan ini JANGAN dibuang (dulu `if (!ptList.length) return null`
         // bikin generusnya hilang dari Data BK): sesuai aturan, kelas yang belum punya pertemuan
@@ -7605,9 +7631,9 @@ async function renderDataBK() {
         if (!ptList.length && !santriList.length) return null;
         // Tetap dipertahankan meski santriList kosong — supaya jumlah pertemuan tidak hilang dari hitungan
         return { kls, ptList, santriList };
-      }));
-      return { klp, kelasMeta: kelasMeta.filter(Boolean) };
-    }));
+      }).filter(Boolean);
+      return { klp, kelasMeta };
+    });
 
     // Fase 2: satu kali fetch absensi untuk SEMUA pertemuan sekaligus
     const allPtIds = klpMeta.flatMap(km => km.kelasMeta.flatMap(m => m.ptList.map(p => p.id)));
@@ -15908,15 +15934,24 @@ async function renderMusyawarah() {
 
     async function hitungKelompokStats(klpId, bulan) {
       const kelasList = sortKelas(await SB.kelas.getByKelompok(klpId));
-      const progData = await SB.progress.getByKelompok(klpId, getTahunAjaran());
+      // Progress di-scope ke 1 bulan (dulu satu tahun ajaran penuh ditarik lalu
+      // dibuang di browser — ±76% byte terbuang).
+      const progData = await SB.progress.getByKelompok(klpId, getTahunAjaran(), bulan);
       const progressSet = new Set(progData.map(p => p.materi_id + '|' + p.bulan));
       const results = [];
-      const kelasMeta = await Promise.all(kelasList.map(async k => {
-        const [ptList, sList] = await Promise.all([
-          SB.pertemuan.getByKelas(k.id, getTahunAjaran()),
-          SB.santri.getByKelas(k.id),
-        ]);
-        return { k, ptBulan: ptList.filter(p => p.bulan === bulan), sList };
+      // Pertemuan & santri: SATU request untuk semua kelas (dulu 2 request per kelas).
+      const kelasIdsStats = kelasList.map(k => k.id);
+      const [ptAllStats, sAllStats] = await Promise.all([
+        kelasIdsStats.length ? SB.pertemuan.getByKelasIds(kelasIdsStats, getTahunAjaran(), bulan) : Promise.resolve([]),
+        kelasIdsStats.length ? SB.santri.getByKelasIds(kelasIdsStats) : Promise.resolve([]),
+      ]);
+      const ptByKelasStats = {}, sByKelasStats = {};
+      (ptAllStats || []).forEach(p => { (ptByKelasStats[p.kelas_id] ||= []).push(p); });
+      (sAllStats || []).forEach(s => { if (s.kelas_id) (sByKelasStats[s.kelas_id] ||= []).push(s); });
+      const kelasMeta = kelasList.map(k => ({
+        k,
+        ptBulan: (ptByKelasStats[k.id] || []).filter(p => p.bulan === bulan),
+        sList: sByKelasStats[k.id] || [],
       }));
       const allPtIds = kelasMeta.flatMap(m => m.ptBulan.map(p => p.id));
       const allAbs = await SB.absensi.getByPertemuanIds(allPtIds);
@@ -16171,37 +16206,50 @@ async function renderMusyawarah() {
         if (!window._musRekapBulan) window._musRekapBulan = bulanIni;
         const tampilBulan = window._musRekapBulan;
 
-        // Fetch progress + kelas per kelompok (paralel)
-        const klpMeta = await Promise.all(allKlp.map(async klp => {
-          try {
-            const [prog, kelasList] = await Promise.all([
-              SB.progress.getByKelompok(klp.id, getTahunAjaran()),
-              SB.kelas.getByKelompok(klp.id),
-            ]);
-            const materiCount = prog.filter(p => p.bulan === tampilBulan).length;
-            // Target materi bulan ini = jumlah topik terjadwal di Kurikulum, DIHITUNG SEKALI
-            // per kombinasi jenjang+semester yg ADA di kelompok ini (bukan per kelas — kalau
-            // ada 2 kelas paralel di jenjang sama, targetnya jangan didobel).
-            const col = tampilBulan.toLowerCase();
-            const jenjangSemSet = new Set(kelasList.map(k => `${k.jenjang}|${k.semester}`));
-            let materiTarget = 0;
-            jenjangSemSet.forEach(js => {
-              const [jenjang, semester] = js.split('|');
-              materiTarget += (App.cache.materi||[]).filter(r =>
-                r.jenjang === jenjang && String(r.semester) === String(semester) && r[col] && r[col].trim()
-              ).length;
-            });
-            const pctMateri = materiTarget > 0 ? Math.round(materiCount/materiTarget*100) : null;
-            const kelasMeta = await Promise.all(kelasList.map(async k => {
-              const [ptList, sList] = await Promise.all([
-                SB.pertemuan.getByKelas(k.id, getTahunAjaran()),
-                SB.santri.getByKelas(k.id),
-              ]);
-              return { k, ptBulan: ptList.filter(p => p.bulan === tampilBulan), sList };
-            }));
-            return { klp, materiCount, materiTarget, pctMateri, kelasMeta, ok: true };
-          } catch(e) { return { klp, materiCount: 0, materiTarget: 0, pctMateri: null, kelasMeta: [], ok: false }; }
-        }));
+        // Semua data per kelompok diambil dengan SATU request per jenis (dulu: 1
+        // request per kelompok, lalu 2 per kelas — ratusan round-trip untuk satu
+        // halaman rekap; tiap respons membawa ±1,1 KB header).
+        const allKlpIdsMus = allKlp.map(k => k.id);
+        const [progAllMus, kelasAllMus] = await Promise.all([
+          allKlpIdsMus.length ? SB.progress.getByKelompokIds(allKlpIdsMus, getTahunAjaran(), tampilBulan) : Promise.resolve([]),
+          allKlpIdsMus.length ? SB.kelas.getByKelompokIds(allKlpIdsMus) : Promise.resolve([]),
+        ]);
+        const progByKlpMus = {}, kelasByKlpMus = {};
+        (progAllMus || []).forEach(p => { (progByKlpMus[p.kelompok_id] ||= []).push(p); });
+        (kelasAllMus || []).forEach(k => { (kelasByKlpMus[k.kelompok_id] ||= []).push(k); });
+        const semuaKelasIdsMus = [...new Set((kelasAllMus || []).map(k => k.id))];
+        const [ptAllMus, santriAllMus] = await Promise.all([
+          semuaKelasIdsMus.length ? SB.pertemuan.getByKelasIds(semuaKelasIdsMus, getTahunAjaran(), tampilBulan) : Promise.resolve([]),
+          semuaKelasIdsMus.length ? SB.santri.getByKelasIds(semuaKelasIdsMus) : Promise.resolve([]),
+        ]);
+        const ptByKelasMus = {}, santriByKelasMus2 = {};
+        (ptAllMus || []).forEach(p => { (ptByKelasMus[p.kelas_id] ||= []).push(p); });
+        (santriAllMus || []).forEach(s => { if (s.kelas_id) (santriByKelasMus2[s.kelas_id] ||= []).push(s); });
+
+        const klpMeta = allKlp.map(klp => {
+          const prog = progByKlpMus[klp.id] || [];
+          const kelasList = kelasByKlpMus[klp.id] || [];
+          const materiCount = prog.filter(p => p.bulan === tampilBulan).length;
+          // Target materi bulan ini = jumlah topik terjadwal di Kurikulum, DIHITUNG SEKALI
+          // per kombinasi jenjang+semester yg ADA di kelompok ini (bukan per kelas — kalau
+          // ada 2 kelas paralel di jenjang sama, targetnya jangan didobel).
+          const col = tampilBulan.toLowerCase();
+          const jenjangSemSet = new Set(kelasList.map(k => `${k.jenjang}|${k.semester}`));
+          let materiTarget = 0;
+          jenjangSemSet.forEach(js => {
+            const [jenjang, semester] = js.split('|');
+            materiTarget += (App.cache.materi||[]).filter(r =>
+              r.jenjang === jenjang && String(r.semester) === String(semester) && r[col] && r[col].trim()
+            ).length;
+          });
+          const pctMateri = materiTarget > 0 ? Math.round(materiCount/materiTarget*100) : null;
+          const kelasMeta = kelasList.map(k => ({
+            k,
+            ptBulan: (ptByKelasMus[k.id] || []).filter(p => p.bulan === tampilBulan),
+            sList: santriByKelasMus2[k.id] || [],
+          }));
+          return { klp, materiCount, materiTarget, pctMateri, kelasMeta, ok: true };
+        });
 
         // Satu kali fetch absensi untuk SEMUA pertemuan se-daerah (bukan per kelas per kelompok)
         const allPtIdsMus = klpMeta.flatMap(m => m.kelasMeta.flatMap(km => km.ptBulan.map(p => p.id)));
@@ -18610,12 +18658,13 @@ async function openNaikKelasModal() {
 
     const kelasList = await SB.kelas.getByKelompok(kelompokId);
 
-    // Load semua santri dari semua kelas
-    const allSantri = [];
-    for (const k of kelasList) {
-      const santriKelas = await SB.santri.getByKelas(k.id);
-      santriKelas.forEach(s => allSantri.push({ ...s, _kelasSekarang: k }));
-    }
+    // Load semua santri dari semua kelas — SATU request (dulu 1 request per kelas).
+    const kelasByIdNaik = {};
+    kelasList.forEach(k => { kelasByIdNaik[k.id] = k; });
+    const santriSemuaNaik = kelasList.length
+      ? (await SB.santri.getByKelasIds(kelasList.map(k => k.id)) || [])
+      : [];
+    const allSantri = santriSemuaNaik.map(s => ({ ...s, _kelasSekarang: kelasByIdNaik[s.kelas_id] || null }));
 
     if (!allSantri.length) {
       el.querySelector('.modal-body').innerHTML =
@@ -18971,10 +19020,14 @@ async function renderRekap() {
     const allProgData = [...progData, ...(progDataGabungan||[])];
     const newProgressSet = new Set(allProgData.map(p => p.materi_id + '|' + p.bulan));
 
-    const kelasMeta = await Promise.all(kelasList.map(async k => {
-      const pertemuanList = await SB.pertemuan.getByKelas(k.id, getTahunAjaran(), bulan);
-      return { k, pertemuanList };
-    }));
+    // Pertemuan bulan ini untuk SEMUA kelas — satu request (dulu 1 request per kelas).
+    const kelasIdsBulanIni = kelasList.map(k => k.id);
+    const ptAllBulanIni = kelasIdsBulanIni.length
+      ? (await SB.pertemuan.getByKelasIds(kelasIdsBulanIni, getTahunAjaran(), bulan) || [])
+      : [];
+    const ptByKelasBulanIni = {};
+    ptAllBulanIni.forEach(p => { (ptByKelasBulanIni[p.kelas_id] ||= []).push(p); });
+    const kelasMeta = kelasList.map(k => ({ k, pertemuanList: ptByKelasBulanIni[k.id] || [] }));
     const allPertemuanIds = kelasMeta.flatMap(m => m.pertemuanList.map(p => p.id));
     const allAbsensi = allPertemuanIds.length ? await SB.absensi.getByPertemuanIds(allPertemuanIds) : [];
     const absensiByPertemuan = {};
@@ -21765,8 +21818,16 @@ async function openImportPresensiModal(kelompokId, onDone) {
       const pertemuanMapByKelas = {}; // kelasId -> { iso: pertemuanId }
       let pertemuanDibuat = 0, pertemuanDipakaiUlang = 0;
 
+      // Pertemuan yang sudah ada untuk SEMUA kelas dipakai → satu request
+      // (dulu 1 request per kelas; tiap respons membawa ±1,1 KB header).
+      const semuaPtExisting = kelasIdsDipakai.length
+        ? (await SB.pertemuan.getByKelasIds(kelasIdsDipakai) || [])
+        : [];
+      const ptExistingByKelas = {};
+      semuaPtExisting.forEach(p => { (ptExistingByKelas[p.kelas_id] ||= []).push(p); });
+
       for (const kelasId of kelasIdsDipakai) {
-        const existing = await SB.pertemuan.getByKelas(kelasId) || [];
+        const existing = ptExistingByKelas[kelasId] || [];
         const byDate = {};
         existing.forEach(p => { byDate[p.tanggal] = p.id; });
         let maxKe = existing.reduce((m,p) => Math.max(m, p.pertemuan_ke||0), 0);

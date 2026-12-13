@@ -27,8 +27,44 @@ const SB_HEADERS = {
 // helper GET besar di file ini memakai `&order=...` dengan `id` sebagai tie-breaker
 // terakhir. Sebagai jaring pengaman, sbFetch() mengulang otomatis request
 // multi-halaman yang belum punya `order=` memakai `order=id`.
+// ── Cache GET di memori (per sesi aplikasi) ─────────────────────────────────
+// Satu respons Supabase membawa ±1,1 KB HANYA untuk header, dan banyak halaman
+// memanggil URL yang SAMA berulang kali (render ulang, pindah halaman lalu balik,
+// beberapa widget butuh data yang sama). Cache 60 detik di bawah + penggabungan
+// request identik yang masih jalan memotong request berulang itu tanpa mengubah
+// data yang tampil: setiap operasi tulis (POST/PATCH/DELETE) langsung mengosongkan
+// cache ini, jadi angka setelah simpan tetap segar.
+const SB_GET_TTL = 60 * 1000;
+const SB_GET_CACHE_MAX = 150;
+const sbGetCache = new Map();    // url → { t, v }
+const sbGetInflight = new Map(); // url → Promise (request yg masih jalan)
+function sbGetCacheClear() { try { sbGetCache.clear(); } catch (e) {} }
+
 async function sbFetch(path, options = {}) {
   const url = `${SUPABASE_URL}/rest/v1/${path}`;
+  const method = options.method || 'GET';
+
+  if (method !== 'GET') {
+    const hasil = await sbFetchRaw(url, options);
+    // Ada tulisan → data yang tersimpan di cache bisa sudah tidak akurat.
+    sbGetCacheClear();
+    return hasil;
+  }
+
+  const hit = sbGetCache.get(url);
+  if (hit && Date.now() - hit.t < SB_GET_TTL) return hit.v;
+  const jalan = sbGetInflight.get(url);
+  if (jalan) return jalan; // request identik masih jalan → pakai hasil yang sama
+  const p = sbFetchRaw(url, options).then(v => {
+    sbGetCache.set(url, { t: Date.now(), v });
+    if (sbGetCache.size > SB_GET_CACHE_MAX) sbGetCache.delete(sbGetCache.keys().next().value);
+    return v;
+  }).finally(() => { sbGetInflight.delete(url); });
+  sbGetInflight.set(url, p);
+  return p;
+}
+
+async function sbFetchRaw(url, options = {}) {
   const method = options.method || 'GET';
 
   if (method === 'GET') {
@@ -171,10 +207,25 @@ function lsCacheGet(key, ttl) {
 function lsCacheSet(key, v) {
   try { localStorage.setItem('kc_' + key, JSON.stringify({ v, t: Date.now() })); } catch (e) {}
 }
+// Simpan cache localStorage tapi batasi jumlah key dgn prefix tertentu — dipakai
+// data materi yang dipecah per bulan / per jenjang (12 bulan × 16 jenjang kalau
+// dibiarkan bisa menghabiskan kuota localStorage ±5 MB di HP).
+function lsCacheSetCapped(key, v, prefix, max) {
+  lsCacheSet(key, v);
+  try {
+    const keys = Object.keys(localStorage).filter(k => k.startsWith('kc_' + prefix));
+    while (keys.length > max) localStorage.removeItem(keys.shift());
+  } catch (e) {}
+}
 function lsCacheClear() {
   try {
     ['materi', 'kelompok', 'desa', 'santri', 'santri_cek', 'fgd_bk'].forEach(k => localStorage.removeItem('kc_' + k));
+    // Varian materi per bulan (getBulan) & per jenjang+semester (getByJenjang).
+    Object.keys(localStorage).forEach(k => {
+      if (k.startsWith('kc_materi_bln_') || k.startsWith('kc_materi_js_')) localStorage.removeItem(k);
+    });
   } catch (e) {}
+  sbGetCacheClear();
 }
 
 // Daftar kolom eksplisit untuk tabel besar. Kolom yang tidak pernah dibaca aplikasi
@@ -435,8 +486,14 @@ const sbMateri = {
   // → ikutkan 12 kolom bulan. Query-nya per jenjang+semester (bukan seluruh 1552 baris
   // kurikulum), jadi payload tetap kecil. Tanpa `limit`: sbFetch() sudah memaginasi
   // GET sendiri lewat Range header (1000 baris/halaman).
-  getByJenjang: (jenjang, semester) =>
-    sbFetch(`materi?jenjang=eq.${encodeURIComponent(jenjang)}&semester=eq.${semester}&select=${KOLOM_MATERI_BULAN}&order=id`),
+  getByJenjang: async (jenjang, semester) => {
+    const cacheKey = `materi_js_${jenjang}_${semester}`;
+    const cached = lsCacheGet(cacheKey);
+    if (cached) return cached;
+    const data = await sbFetch(`materi?jenjang=eq.${encodeURIComponent(jenjang)}&semester=eq.${semester}&select=${KOLOM_MATERI_BULAN}&order=id`);
+    lsCacheSetCapped(cacheKey, data, 'materi_js_', 4);
+    return data;
+  },
   // Hanya SATU kolom bulan untuk seluruh kurikulum (≈15 KB gzip) — dipakai halaman
   // Rekap/Dashboard yang cuma menilai target materi satu bulan tertentu. Hasilnya
   // [{id, november}, ...] untuk ditempel ke App.cache.materi lewat ensureMateriBulan().
@@ -444,10 +501,18 @@ const sbMateri = {
   // dengan header Range (0-999, 1000-1999, ...) karena max-rows server = 1000 dan
   // tabel materi ±1552 baris. Kalau offset manual digabung dengan Range, PostgREST
   // menolak dengan 416 / PGRST103 ("Requested range not satisfiable").
-  getBulan: (bulan) => {
+  getBulan: async (bulan) => {
     const col = String(bulan || '').toLowerCase();
-    if (!BULAN_MATERI.includes(col)) return Promise.resolve([]);
-    return sbFetch(`materi?select=id,${col}&order=id`);
+    if (!BULAN_MATERI.includes(col)) return [];
+    // Cache 24 jam per kolom bulan: isinya cuma target kurikulum yang berubah
+    // beberapa kali per tahun, sedangkan dulu kolom yang sama ditarik ulang tiap
+    // kali Dashboard/Rekap dibuka (±15 KB + 1,1 KB header sekali jalan).
+    const cacheKey = 'materi_bln_' + col;
+    const cached = lsCacheGet(cacheKey);
+    if (cached) return cached;
+    const data = await sbFetch(`materi?select=id,${col}&order=id`);
+    lsCacheSetCapped(cacheKey, data, 'materi_bln_', 6);
+    return data;
   },
   // Curriculum diedit lewat app — hapus cache localStorage biar edit langsung kebaca,
   // bukan nunggu TTL 6 jam habis dulu.
