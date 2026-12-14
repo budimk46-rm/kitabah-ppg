@@ -14923,6 +14923,13 @@ async function renderProker() {
         </table></div>` : '<div style="font-size:12px; color:var(--ink-soft);">Belum ada sumber dana.</div>'}
       </div>`;
 
+    // Tombol pindah tahun (mis. program yang salah diisi di 2026 dipindah ke Draft 2027)
+    // Hanya untuk tahun berjalan/lampau (bukan mode draft) — tahun tujuan = tahun + 1.
+    const bolehPindahTahun = !isDraftMode;
+    const tahunPindah = tahun + 1;
+    const targetPindahDraft = tahunPindah > tahunSekarang;
+    const labelPindah = `📤 Pindah ke ${targetPindahDraft ? 'Draft ' : ''}${tahunPindah}`;
+
     // Program Kerja per Bidang
     const bidangCards = BIDANG_LIST.map(bidang => {
       const programs = allProker.filter(p => p.bidang === bidang);
@@ -14972,6 +14979,7 @@ async function renderProker() {
                   </div>`).join('')}
               </div>
             </details>` : ''}
+            ${isAdmin && bolehPindahTahun ? `<button class="btn btn-outline btn-sm" style="margin-top:6px; font-size:11px;" onclick="PK_pindahProker('${p.id}')" title="Pindahkan program kerja ini ke tahun ${tahunPindah} tanpa mengetik ulang">${labelPindah}</button>` : ''}
             ${isAdmin && (!isDraftMode || (p.status||'draft')==='disetujui') ? `<button class="btn btn-outline btn-sm" style="margin-top:6px; font-size:11px;" onclick="PK_tambahLaporan('${p.id}')">+ Tambah Laporan</button>` : ''}
             ${isAdmin && isDraftMode && (p.status||'draft')!=='disetujui' ? `<div style="margin-top:6px; font-size:11px; color:var(--ink-soft); font-style:italic;">Setujui dulu program ini (lewat tombol "Setujui Semua" di atas) sebelum bisa mengisi laporan kegiatan.</div>` : ''}
           </div>`;
@@ -15203,6 +15211,31 @@ async function renderProker() {
   };
 
   window.PK_editProker = (id) => { const p = allProker.find(x=>x.id===id); if(p) openProkerModal(p, p.bidang); };
+
+  // Pindahkan program kerja ke tahun berikutnya (mis. 2026 → Draft 2027) tanpa input ulang.
+  // Data program diedit tahun-nya saja; status direset jadi draft kalau tahun tujuan masih
+  // tahun akan datang (perlu disetujui lagi), atau 'disetujui' kalau tahun tujuan sudah berjalan.
+  window.PK_pindahProker = async (id) => {
+    const p = allProker.find(x => x.id === id);
+    if (!p) return;
+    const target = tahun + 1;
+    const targetIsDraft = target > new Date().getFullYear();
+    const jmlLaporan = (p._laporan || []).length;
+    const pesan = `Pindahkan program kerja "${p.nama_program}" dari tahun ${tahun} ke ${targetIsDraft ? 'Draft ' : 'tahun '}${target}?\n\n`
+      + `Program ini akan dikeluarkan dari daftar tahun ${tahun} dan dipindah ke tahun ${target}`
+      + (targetIsDraft ? ` dengan status Draft (perlu disetujui lagi di tahun ${target}).` : '.')
+      + (jmlLaporan ? `\n\nCatatan: ${jmlLaporan} laporan kegiatan yang sudah diinput ikut pindah ke program ini.` : '');
+    if (!confirm(pesan)) return;
+    try {
+      const upd = { tahun: target, tahun_ajaran: getTahunAjaran(), status: targetIsDraft ? 'draft' : 'disetujui' };
+      await SB.proker.update(id, upd);
+      Object.assign(p, upd);
+      allProker = allProker.filter(x => x.id !== id);
+      showToast(`Program dipindah ke ${targetIsDraft ? 'Draft ' : ''}${target} ✓`);
+      render();
+    } catch(e) { showToast('Gagal memindahkan: ' + e.message, true); }
+  };
+
   window.PK_hapusProker = async (id) => {
     if (!confirm('Hapus program kerja ini beserta laporannya?')) return;
     await SB.proker.delete(id);
