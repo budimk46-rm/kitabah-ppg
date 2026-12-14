@@ -14812,6 +14812,598 @@ async function renderRekapRaport() {
   render();
 }
 
+/* ===== GENERATOR PPT PROGRAM KERJA PPG (tanpa library eksternal) =====
+   File .pptx (Office Open XML) disusun langsung dari data proker: cover, ringkasan
+   anggaran, ringkasan per bidang, sumber dana, lalu slide detail per bidang.
+   ZIP ditulis store-only (tanpa kompresi) + CRC32 sendiri supaya tetap jalan offline
+   dan tidak menambah dependensi. Tiap slide diberi transisi (fade/push/wipe) supaya
+   siap dipresentasikan; judul pakai Georgia, isi + angka rupiah pakai Calibri
+   dengan ukuran besar biar enak dibaca dari proyektor. */
+const PPT_EMU = 914400;
+const PPT_COLORS = {
+  green: '1B3A2C', greenMid: '28503F', greenSoft: 'E7EFE9', mint: 'DCE8DF',
+  cream: 'FAF6EC', cream2: 'F2ECDD', gold: 'C19A4B', goldSoft: 'F6EFDD',
+  ink: '2B2420', inkSoft: '6B6055', line: 'E3D9C4', white: 'FFFFFF', rose: 'A6483B',
+  goldDark: '8A6A22',
+};
+const PPT_FONT_DISPLAY = 'Georgia';
+const PPT_FONT_BODY = 'Calibri';
+const PPT_TRANS = {
+  fade: '<p:transition spd="med"><p:fade/></p:transition>',
+  pushUp: '<p:transition spd="med"><p:push dir="u"/></p:transition>',
+  pushLeft: '<p:transition spd="med"><p:push dir="l"/></p:transition>',
+  wipeRight: '<p:transition spd="med"><p:wipe dir="r"/></p:transition>',
+};
+const PPT_XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const PPT_NS_SLD = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+const PPT_GRP_PROPS = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
+
+function pptEmu(inch) { return Math.round((Number(inch) || 0) * PPT_EMU); }
+
+// Escape teks untuk XML + buang karakter kontrol yang ilegal di XML 1.0
+function pptEsc(s) {
+  return String(s ?? '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&apos;' }[c]));
+}
+
+// CRC32 (IEEE) untuk header ZIP
+let _pptCrcTable = null;
+function pptCrc32(bytes) {
+  if (!_pptCrcTable) {
+    _pptCrcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      _pptCrcTable[n] = c >>> 0;
+    }
+  }
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) crc = _pptCrcTable[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+// ZIP store-only (method 0): cukup untuk .pptx karena isinya XML, tanpa library zip
+function pptZip(files) {
+  const enc = new TextEncoder();
+  const entries = files.map(f => {
+    const data = f.bytes || enc.encode(f.xml);
+    return { nameBytes: enc.encode(f.name), data, crc: pptCrc32(data) };
+  });
+  const now = new Date();
+  const dosTime = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31);
+  const dosDate = (((now.getFullYear() - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31);
+  let localSize = 0, centralSize = 0;
+  entries.forEach(e => { e.offset = localSize; localSize += 30 + e.nameBytes.length + e.data.length; centralSize += 46 + e.nameBytes.length; });
+  const out = new Uint8Array(localSize + centralSize + 22);
+  const dv = new DataView(out.buffer);
+  let p = 0;
+  const w16 = v => { dv.setUint16(p, v, true); p += 2; };
+  const w32 = v => { dv.setUint32(p, v, true); p += 4; };
+  const wb = b => { out.set(b, p); p += b.length; };
+  entries.forEach(e => {
+    w32(0x04034b50); w16(20); w16(0x0800); w16(0); w16(dosTime); w16(dosDate);
+    w32(e.crc); w32(e.data.length); w32(e.data.length); w16(e.nameBytes.length); w16(0);
+    wb(e.nameBytes); wb(e.data);
+  });
+  const cdStart = p;
+  entries.forEach(e => {
+    w32(0x02014b50); w16(20); w16(20); w16(0x0800); w16(0); w16(dosTime); w16(dosDate);
+    w32(e.crc); w32(e.data.length); w32(e.data.length);
+    w16(e.nameBytes.length); w16(0); w16(0); w16(0); w16(0); w32(0); w32(e.offset);
+    wb(e.nameBytes);
+  });
+  const cdSize = p - cdStart;
+  w32(0x06054b50); w16(0); w16(0); w16(entries.length); w16(entries.length); w32(cdSize); w32(cdStart); w16(0);
+  return out;
+}
+
+// Slide baru: kumpulan shape XML + latar + transisi
+function pptNewSlide(bg, transition) {
+  return { shapes: [], nextId: 1, bg: bg || PPT_COLORS.cream, transition: transition || '' };
+}
+
+// Satu paragraf DrawingML. spec: { align:'l'|'ctr'|'r', before, after (pt), line (persen), runs:[{t,sz,b,i,color,font}] }
+function pptParagraphXml(spec) {
+  const runs = (spec.runs || []).filter(r => r && r.t !== undefined && r.t !== null && String(r.t) !== '');
+  const maxSz = runs.reduce((m, r) => Math.max(m, r.sz || 12), 12);
+  const props = [];
+  if (spec.line) props.push(`<a:lnSpc><a:spcPct val="${Math.round(spec.line * 1000)}"/></a:lnSpc>`);
+  if (spec.before) props.push(`<a:spcBef><a:spcPts val="${Math.round(spec.before * 100)}"/></a:spcBef>`);
+  if (spec.after) props.push(`<a:spcAft><a:spcPts val="${Math.round(spec.after * 100)}"/></a:spcAft>`);
+  const pPr = `<a:pPr algn="${spec.align || 'l'}" marL="0" indent="0">${props.join('')}</a:pPr>`;
+  const runsXml = runs.map(r => {
+    const font = pptEsc(r.font || PPT_FONT_BODY);
+    const sz = Math.round((r.sz || 12) * 100);
+    return `<a:r><a:rPr lang="id-ID" sz="${sz}"${r.b ? ' b="1"' : ''}${r.i ? ' i="1"' : ''} dirty="0">`
+      + `<a:solidFill><a:srgbClr val="${r.color || PPT_COLORS.ink}"/></a:solidFill>`
+      + `<a:latin typeface="${font}"/><a:cs typeface="${font}"/></a:rPr>`
+      + `<a:t xml:space="preserve">${pptEsc(r.t)}</a:t></a:r>`;
+  }).join('');
+  return `<a:p>${pPr}${runsXml}<a:endParaRPr lang="id-ID" sz="${Math.round(maxSz * 100)}" dirty="0"/></a:p>`;
+}
+
+// Shape umum (kotak teks / kartu / bidang warna). Semua ukuran dalam inci.
+function pptShapeXml(slide, o) {
+  const id = ++slide.nextId;
+  const geom = o.geom || 'rect';
+  const ins = o.inset || (o.txBox ? [0, 0, 0, 0] : [0.14, 0.08, 0.14, 0.08]);
+  const fillXml = o.fill ? `<a:solidFill><a:srgbClr val="${o.fill}"/></a:solidFill>` : '<a:noFill/>';
+  const lineXml = o.line
+    ? `<a:ln w="${Math.round((o.lineW || 1) * 12700)}"><a:solidFill><a:srgbClr val="${o.line}"/></a:solidFill></a:ln>`
+    : '<a:ln><a:noFill/></a:ln>';
+  const parasXml = (o.paras || []).map(pptParagraphXml).join('') || '<a:p><a:endParaRPr lang="id-ID"/></a:p>';
+  slide.shapes.push(
+    `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${pptEsc(o.name || ('Shape ' + id))}"/><p:cNvSpPr${o.txBox ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr>`
+    + `<p:spPr><a:xfrm><a:off x="${pptEmu(o.x)}" y="${pptEmu(o.y)}"/><a:ext cx="${pptEmu(o.w)}" cy="${pptEmu(o.h)}"/></a:xfrm>`
+    + `<a:prstGeom prst="${geom}"><a:avLst/></a:prstGeom>${fillXml}${lineXml}</p:spPr>`
+    + `<p:txBody><a:bodyPr wrap="square" lIns="${pptEmu(ins[0])}" tIns="${pptEmu(ins[1])}" rIns="${pptEmu(ins[2])}" bIns="${pptEmu(ins[3])}" anchor="${o.anchor || 't'}" rtlCol="0"><a:normAutofit/></a:bodyPr>`
+    + `<a:lstStyle/>${parasXml}</p:txBody></p:sp>`
+  );
+  return id;
+}
+
+function pptSlideXml(slide) {
+  return `${PPT_XML_HEAD}<p:sld ${PPT_NS_SLD}>`
+    + `<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="${slide.bg}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>`
+    + `<p:spTree>${PPT_GRP_PROPS}${slide.shapes.join('')}</p:spTree></p:cSld>`
+    + `<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${slide.transition}</p:sld>`;
+}
+
+const PPT_THEME_XML = PPT_XML_HEAD
+  + '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Kitabah">'
+  + '<a:themeElements>'
+  + '<a:clrScheme name="Kitabah">'
+  + '<a:dk1><a:srgbClr val="2B2420"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>'
+  + '<a:dk2><a:srgbClr val="1B3A2C"/></a:dk2><a:lt2><a:srgbClr val="FAF6EC"/></a:lt2>'
+  + '<a:accent1><a:srgbClr val="1B3A2C"/></a:accent1><a:accent2><a:srgbClr val="C19A4B"/></a:accent2>'
+  + '<a:accent3><a:srgbClr val="28503F"/></a:accent3><a:accent4><a:srgbClr val="A6483B"/></a:accent4>'
+  + '<a:accent5><a:srgbClr val="6B6055"/></a:accent5><a:accent6><a:srgbClr val="E7EFE9"/></a:accent6>'
+  + '<a:hlink><a:srgbClr val="1B3A2C"/></a:hlink><a:folHlink><a:srgbClr val="6B6055"/></a:folHlink>'
+  + '</a:clrScheme>'
+  + '<a:fontScheme name="Kitabah">'
+  + '<a:majorFont><a:latin typeface="Georgia"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>'
+  + '<a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>'
+  + '</a:fontScheme>'
+  + '<a:fmtScheme name="Kitabah">'
+  + '<a:fillStyleLst>'
+  + '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'
+  + '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'
+  + '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'
+  + '</a:fillStyleLst>'
+  + '<a:lnStyleLst>'
+  + '<a:ln w="9525" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln>'
+  + '<a:ln w="25400" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln>'
+  + '<a:ln w="38100" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln>'
+  + '</a:lnStyleLst>'
+  + '<a:effectStyleLst>'
+  + '<a:effectStyle><a:effectLst/></a:effectStyle>'
+  + '<a:effectStyle><a:effectLst/></a:effectStyle>'
+  + '<a:effectStyle><a:effectLst/></a:effectStyle>'
+  + '</a:effectStyleLst>'
+  + '<a:bgFillStyleLst>'
+  + '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'
+  + '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'
+  + '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'
+  + '</a:bgFillStyleLst>'
+  + '</a:fmtScheme>'
+  + '</a:themeElements>'
+  + '<a:objectDefaults/><a:extraClrSchemeLst/>'
+  + '</a:theme>';
+
+const PPT_SLIDE_MASTER_XML = PPT_XML_HEAD
+  + `<p:sldMaster ${PPT_NS_SLD}>`
+  + '<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FAF6EC"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>'
+  + `<p:spTree>${PPT_GRP_PROPS}</p:spTree></p:cSld>`
+  + '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
+  + '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'
+  + '</p:sldMaster>';
+
+const PPT_SLIDE_LAYOUT_XML = PPT_XML_HEAD
+  + `<p:sldLayout ${PPT_NS_SLD} type="blank" preserve="1">`
+  + `<p:cSld name="Blank"><p:spTree>${PPT_GRP_PROPS}</p:spTree></p:cSld>`
+  + '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>'
+  + '</p:sldLayout>';
+
+function pptPresentationXml(total) {
+  const ids = [];
+  for (let i = 1; i <= total; i++) ids.push(`<p:sldId id="${255 + i}" r:id="rId${i + 1}"/>`);
+  return PPT_XML_HEAD
+    + `<p:presentation ${PPT_NS_SLD} saveSubsetFonts="1">`
+    + '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
+    + `<p:sldIdLst>${ids.join('')}</p:sldIdLst>`
+    + '<p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>'
+    + '<p:notesSz cx="6858000" cy="9144000"/>'
+    + '<p:defaultTextStyle><a:defPPr><a:defRPr lang="id-ID"/></a:defPPr></p:defaultTextStyle>'
+    + '</p:presentation>';
+}
+
+function pptPresentationRelsXml(total) {
+  const rels = ['<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>'];
+  for (let i = 1; i <= total; i++) rels.push(`<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${i}.xml"/>`);
+  return `${PPT_XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>`;
+}
+
+// Rakit seluruh part OOXML + zip jadi satu file .pptx (Uint8Array)
+function pptBuildPackage(slides, meta) {
+  meta = meta || {};
+  const total = slides.length;
+  const iso = meta.isoDate || new Date().toISOString();
+  const relNs = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"';
+  const files = [];
+  let slideOverrides = '';
+  for (let i = 1; i <= total; i++) slideOverrides += `<Override PartName="/ppt/slides/slide${i}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`;
+  files.push({ name: '[Content_Types].xml', xml: PPT_XML_HEAD
+    + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    + '<Default Extension="xml" ContentType="application/xml"/>'
+    + '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+    + '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>'
+    + '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>'
+    + '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
+    + '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+    + '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
+    + slideOverrides + '</Types>' });
+  files.push({ name: '_rels/.rels', xml: `${PPT_XML_HEAD}<Relationships ${relNs}>`
+    + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>'
+    + '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+    + '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>'
+    + '</Relationships>' });
+  files.push({ name: 'docProps/core.xml', xml: PPT_XML_HEAD
+    + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+    + `<dc:title>${pptEsc(meta.title || 'Program Kerja PPG')}</dc:title>`
+    + '<dc:creator>Kitabah PPG Siduta</dc:creator>'
+    + '<cp:lastModifiedBy>Kitabah PPG Siduta</cp:lastModifiedBy>'
+    + `<dcterms:created xsi:type="dcterms:W3CDTF">${iso}</dcterms:created>`
+    + `<dcterms:modified xsi:type="dcterms:W3CDTF">${iso}</dcterms:modified>`
+    + '</cp:coreProperties>' });
+  files.push({ name: 'docProps/app.xml', xml: PPT_XML_HEAD
+    + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
+    + `<TotalTime>0</TotalTime><Words>0</Words><Application>Kitabah PPG Siduta</Application><PresentationFormat>Widescreen</PresentationFormat><Slides>${total}</Slides><Notes>0</Notes><HiddenSlides>0</HiddenSlides><MMClips>0</MMClips><ScaleCrop>false</ScaleCrop><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc><HyperlinksChanged>false</HyperlinksChanged><AppVersion>16.0000</AppVersion></Properties>` });
+  files.push({ name: 'ppt/presentation.xml', xml: pptPresentationXml(total) });
+  files.push({ name: 'ppt/_rels/presentation.xml.rels', xml: pptPresentationRelsXml(total) });
+  files.push({ name: 'ppt/theme/theme1.xml', xml: PPT_THEME_XML });
+  files.push({ name: 'ppt/slideMasters/slideMaster1.xml', xml: PPT_SLIDE_MASTER_XML });
+  files.push({ name: 'ppt/slideMasters/_rels/slideMaster1.xml.rels', xml: `${PPT_XML_HEAD}<Relationships ${relNs}>`
+    + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+    + '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>'
+    + '</Relationships>' });
+  files.push({ name: 'ppt/slideLayouts/slideLayout1.xml', xml: PPT_SLIDE_LAYOUT_XML });
+  files.push({ name: 'ppt/slideLayouts/_rels/slideLayout1.xml.rels', xml: `${PPT_XML_HEAD}<Relationships ${relNs}>`
+    + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'
+    + '</Relationships>' });
+  slides.forEach((s, i) => {
+    files.push({ name: `ppt/slides/slide${i + 1}.xml`, xml: pptSlideXml(s) });
+    files.push({ name: `ppt/slides/_rels/slide${i + 1}.xml.rels`, xml: `${PPT_XML_HEAD}<Relationships ${relNs}>`
+      + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+      + '</Relationships>' });
+  });
+  return pptZip(files);
+}
+
+// Susun seluruh isi presentasi Program Kerja -> Uint8Array .pptx
+function buildProkerPptx(opts) {
+  opts = opts || {};
+  const proker = opts.proker || [];
+  const dana = opts.dana || [];
+  const tahun = opts.tahun || new Date().getFullYear();
+  const isDraft = !!opts.isDraft;
+  const BIDANG_LIST = ['Sekretariat','Kurikulum','Tenaga Pendidik','Seni & Olahraga','Kemandirian','Keputrian','KMM Daerah','Tahfidz','Sarana dan Prasarana','Penggalang Dana','Bimbingan Konseling'];
+  const C = PPT_COLORS, FD = PPT_FONT_DISPLAY, FB = PPT_FONT_BODY;
+  const W = 13.333, MX = 0.72;
+  const CONTENT_W = W - MX * 2;             // 11.893 inci
+  const CONTENT_TOP = 1.72, CONTENT_BOTTOM = 6.86;
+  const CONTENT_H = CONTENT_BOTTOM - CONTENT_TOP;
+  const fmtRp = n => 'Rp ' + (Number(n) || 0).toLocaleString('id-ID');
+  const tanggalStr = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+  const kicker = `PROGRAM KERJA PPG  ·  TAHUN ${tahun}${isDraft ? '  ·  DRAFT' : ''}`;
+
+  // ── Angka ringkasan (selaras dengan neraca di halaman Program Kerja) ──
+  const realisasiDari = p => (p._laporan || []).reduce((s, l) => s + (Number(l.realisasi_anggaran) || 0), 0);
+  const totalAnggaran = proker.reduce((n, p) => n + (Number(p.anggaran) || 0), 0);
+  const totalRealisasi = proker.reduce((n, p) => n + realisasiDari(p), 0);
+  const programDgLaporan = proker.filter(p => (p._laporan || []).length).length;
+  const jumlahDisetujui = proker.filter(p => (p.status || 'draft') === 'disetujui').length;
+  const jumlahDraft = proker.length - jumlahDisetujui;
+  const totalTargetDana = dana.reduce((n, d) => n + (Number(d.estimasi_total_tahun) || 0), 0);
+  const totalRealisasiDana = dana.reduce((n, d) => n + (Number(d.realisasi) || 0), 0);
+  const saldo = totalTargetDana - totalAnggaran;
+  const pctDana = totalTargetDana > 0 ? Math.round((totalRealisasiDana / totalTargetDana) * 100) : 0;
+  const bidangTerisi = BIDANG_LIST.map(b => {
+    const list = proker.filter(p => p.bidang === b);
+    return {
+      bidang: b,
+      list,
+      total: list.reduce((n, p) => n + (Number(p.anggaran) || 0), 0),
+      realisasi: list.reduce((n, p) => n + realisasiDari(p), 0),
+    };
+  }).filter(x => x.list.length);
+
+  const slides = [];
+
+  // ── Helper teks & ukur ──
+  function jumlahBaris(teks, lebarIn, pt, faktor) {
+    const perChar = (pt * (faktor || 0.5)) / 72;
+    const maks = Math.max(8, Math.floor(lebarIn / perChar));
+    return String(teks || '').split('\n').reduce((n, part) => n + Math.max(1, Math.ceil(part.length / maks)), 0);
+  }
+  const tinggiBaris = pt => (pt * 1.34) / 72;
+  function potongTeks(teks, maks) {
+    const s = String(teks || '');
+    return s.length > maks ? s.slice(0, maks - 1).trimEnd() + '…' : s;
+  }
+  function chunk(arr, size) {
+    const out = [];
+    for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+    return out;
+  }
+
+  // ── Kerangka tiap slide konten: kicker, judul, garis emas, info kanan ──
+  function tambahHeader(slide, o) {
+    pptShapeXml(slide, { name: 'Kicker', txBox: true, x: MX, y: 0.44, w: 8.2, h: 0.3,
+      paras: [{ runs: [{ t: kicker, sz: 11, b: true, color: C.goldDark, font: FB }] }] });
+    pptShapeXml(slide, { name: 'Judul', txBox: true, x: MX, y: 0.74, w: 7.4, h: 0.62,
+      paras: [{ runs: [{ t: o.title, sz: 30, b: true, color: C.green, font: FD }] }] });
+    pptShapeXml(slide, { name: 'Garis Aksen', x: MX, y: 1.44, w: 1.15, h: 0.055, fill: C.gold });
+    if (o.right) {
+      pptShapeXml(slide, { name: 'Info Kanan', txBox: true, x: W - MX - 4.6, y: 0.9, w: 4.6, h: 0.42,
+        paras: [{ align: 'r', runs: [{ t: o.right, sz: 14, b: true, color: C.green, font: FB }] }] });
+    }
+  }
+
+  function tambahFooter(slide, idx, total) {
+    pptShapeXml(slide, { name: 'Footer Kiri', txBox: true, x: MX, y: 6.98, w: 8.5, h: 0.26,
+      paras: [{ runs: [{ t: `PPG Sidoarjo Utara  ·  Program Kerja Tahun ${tahun}${isDraft ? ' (Draft)' : ''}`, sz: 10, color: C.inkSoft, font: FB }] }] });
+    pptShapeXml(slide, { name: 'Footer Halaman', txBox: true, x: W - MX - 1.5, y: 6.98, w: 1.5, h: 0.26,
+      paras: [{ align: 'r', runs: [{ t: `${idx} / ${total}`, sz: 10, b: true, color: C.inkSoft, font: FB }] }] });
+  }
+
+  // ── 1. Cover ──
+  {
+    const s = pptNewSlide(C.green, PPT_TRANS.fade);
+    pptShapeXml(s, { name: 'Dekor Bulat 1', geom: 'ellipse', x: 9.1, y: -1.7, w: 5.9, h: 5.9, fill: C.greenMid });
+    pptShapeXml(s, { name: 'Dekor Bulat 2', geom: 'ellipse', x: 10.8, y: 3.5, w: 3.8, h: 3.8, fill: '234737' });
+    pptShapeXml(s, { name: 'Kicker Cover', txBox: true, x: 0.95, y: 1.45, w: 8, h: 0.4,
+      paras: [{ runs: [{ t: 'PROGRAM KERJA PPG', sz: 16, b: true, color: C.gold, font: FB }] }] });
+    pptShapeXml(s, { name: 'Judul Cover', txBox: true, x: 0.95, y: 1.9, w: 9.4, h: 1.8,
+      paras: [
+        { line: 102, runs: [{ t: 'Rencana Program Kerja', sz: 40, b: true, color: C.cream, font: FD }] },
+        { line: 102, runs: [{ t: `Tahun ${tahun}`, sz: 40, b: true, color: C.cream, font: FD }] },
+      ] });
+    pptShapeXml(s, { name: 'Garis Cover', x: 0.95, y: 3.95, w: 1.7, h: 0.06, fill: C.gold });
+    pptShapeXml(s, { name: 'Subjudul Cover', txBox: true, x: 0.95, y: 4.18, w: 9, h: 0.45,
+      paras: [{ runs: [{ t: isDraft ? 'Draft — Siap Dipresentasikan' : 'Siap Dipresentasikan', sz: 19, color: C.mint, font: FB }] }] });
+    pptShapeXml(s, { name: 'Info Cover', txBox: true, x: 0.95, y: 6.05, w: 10.4, h: 0.95,
+      paras: [
+        { after: 5, runs: [{ t: 'PPG Sidoarjo Utara', sz: 15, b: true, color: C.cream, font: FB }] },
+        { runs: [{ t: `Disusun ${tanggalStr}  ·  ${proker.length} program kerja  ·  ${bidangTerisi.length} bidang  ·  Total anggaran ${fmtRp(totalAnggaran)}`, sz: 12, color: C.mint, font: FB }] },
+      ] });
+    slides.push(s);
+  }
+
+  // ── 2. Ringkasan anggaran ──
+  {
+    const s = pptNewSlide(C.cream, PPT_TRANS.pushUp);
+    tambahHeader(s, { title: 'Ringkasan Anggaran', right: `${proker.length} program kerja` });
+    const kartu = [
+      { label: 'KEBUTUHAN ANGGARAN', nilai: fmtRp(totalAnggaran), sub: `${proker.length} program kerja  ·  ${programDgLaporan} sudah ada laporan`, warna: C.green },
+      { label: 'TARGET SUMBER DANA', nilai: fmtRp(totalTargetDana), sub: `${dana.length} sumber dana`, warna: C.green },
+      { label: 'SALDO', nilai: fmtRp(saldo), sub: saldo >= 0 ? 'Surplus — dana mencukupi' : 'Defisit — dana belum mencukupi', warna: saldo >= 0 ? C.green : C.rose },
+      { label: 'REALISASI DANA', nilai: fmtRp(totalRealisasiDana), sub: `${pctDana}% dari target sumber dana`, warna: C.green },
+    ];
+    const gap = 0.22, kartuW = (CONTENT_W - gap) / 2, kartuH = 1.58;
+    kartu.forEach((k, i) => {
+      const kx = MX + (i % 2) * (kartuW + gap);
+      const ky = CONTENT_TOP + Math.floor(i / 2) * (kartuH + 0.18);
+      pptShapeXml(s, { name: 'Kartu ' + k.label, geom: 'roundRect', x: kx, y: ky, w: kartuW, h: kartuH, fill: C.white, line: C.line, lineW: 1 });
+      pptShapeXml(s, { name: 'Aksen ' + k.label, x: kx + 0.02, y: ky + 0.24, w: 0.07, h: kartuH - 0.48, fill: C.gold });
+      pptShapeXml(s, { name: 'Isi ' + k.label, txBox: true, x: kx + 0.32, y: ky + 0.16, w: kartuW - 0.58, h: kartuH - 0.3,
+        paras: [
+          { runs: [{ t: k.label, sz: 10.5, b: true, color: C.inkSoft, font: FB }], after: 7 },
+          { runs: [{ t: k.nilai, sz: 27, b: true, color: k.warna, font: FB }], after: 5 },
+          { runs: [{ t: k.sub, sz: 11.5, color: C.inkSoft, font: FB }] },
+        ] });
+    });
+    // Bar progres realisasi dana
+    const barY = CONTENT_TOP + 2 * (kartuH + 0.18) + 0.1;
+    const pctClamp = Math.max(0, Math.min(100, pctDana));
+    pptShapeXml(s, { name: 'Label Realisasi', txBox: true, x: MX, y: barY, w: 6, h: 0.3,
+      paras: [{ runs: [{ t: `Realisasi Dana (${pctClamp}%)`, sz: 12, b: true, color: C.ink, font: FB }] }] });
+    pptShapeXml(s, { name: 'Track Realisasi', geom: 'roundRect', x: MX, y: barY + 0.34, w: CONTENT_W, h: 0.18, fill: C.line });
+    if (pctClamp > 0) {
+      pptShapeXml(s, { name: 'Isi Realisasi', geom: 'roundRect', x: MX, y: barY + 0.34, w: Math.max(0.12, CONTENT_W * pctClamp / 100), h: 0.18, fill: pctClamp >= 80 ? C.green : pctClamp >= 50 ? C.gold : C.rose });
+    }
+    pptShapeXml(s, { name: 'Info Status', txBox: true, x: MX, y: barY + 0.66, w: CONTENT_W, h: 0.34,
+      paras: [{ runs: [
+        { t: 'Status program: ', sz: 12, color: C.inkSoft, font: FB },
+        { t: `${jumlahDisetujui} disetujui`, sz: 12, b: true, color: C.green, font: FB },
+        { t: '   ·   ', sz: 12, color: C.inkSoft, font: FB },
+        { t: `${jumlahDraft} draft`, sz: 12, b: true, color: C.goldDark, font: FB },
+      ] }] });
+    slides.push(s);
+  }
+
+  // ── Helper tabel berbasis shape (header hijau + baris zebra) ──
+  function gambarBarisTabel(slide, kolom, y, tinggi, sel, opsi) {
+    opsi = opsi || {};
+    pptShapeXml(slide, { name: 'Baris Tabel', x: MX, y, w: CONTENT_W, h: tinggi, fill: opsi.fill || C.white, line: opsi.line || null, lineW: 0.75 });
+    let x = MX;
+    kolom.forEach((k, i) => {
+      const v = sel[i] || {};
+      const padX = 0.16;
+      pptShapeXml(slide, { name: 'Sel ' + (i + 1), txBox: true, x: x + padX, y, w: k.w - padX * 2, h: tinggi, anchor: 'ctr',
+        paras: [{ align: v.align || k.align || 'l', runs: [{ t: v.t || '', sz: v.sz || 12, b: !!v.b, color: v.color || C.ink, font: v.font || FB }] }] });
+      x += k.w;
+    });
+  }
+
+  function renderTabel(o) {
+    // Sisakan 1 slot untuk baris total di slide terakhir
+    const kapasitas = Math.max(1, Math.floor(
+      (CONTENT_H - o.tinggiHeader - 0.08 - (o.totalRow ? o.tinggiBaris + o.gapBaris : 0) + o.gapBaris) / (o.tinggiBaris + o.gapBaris)
+    ));
+    const halaman = o.baris.length ? chunk(o.baris, kapasitas) : [[]];
+    halaman.forEach((rows, halIdx) => {
+      const s = pptNewSlide(C.cream, halIdx === 0 ? o.transisi : PPT_TRANS.fade);
+      slides.push(s);
+      tambahHeader(s, { title: o.judul + (halIdx > 0 ? ' (lanjutan)' : ''), right: o.infoKanan });
+      let y = CONTENT_TOP;
+      gambarBarisTabel(s, o.kolom, y, o.tinggiHeader, o.kolom.map(k => ({ t: k.label, b: true, sz: 11, color: C.white, align: k.align || 'l' })), { fill: C.green });
+      y += o.tinggiHeader + 0.08;
+      rows.forEach((row, i) => {
+        gambarBarisTabel(s, o.kolom, y, o.tinggiBaris, row, { fill: i % 2 === 0 ? C.white : C.cream2, line: C.line });
+        y += o.tinggiBaris + o.gapBaris;
+      });
+      if (halIdx === halaman.length - 1 && o.totalRow) {
+        gambarBarisTabel(s, o.kolom, y, o.tinggiBaris, o.totalRow, { fill: C.greenSoft, line: C.green });
+      }
+    });
+  }
+
+  // ── 3. Ringkasan per bidang ──
+  if (bidangTerisi.length) {
+    const kolom = [
+      { w: 5.2, label: 'Bidang' },
+      { w: 2.0, label: 'Program', align: 'ctr' },
+      { w: 2.6, label: 'Total Anggaran', align: 'r' },
+      { w: 2.093, label: 'Realisasi', align: 'r' },
+    ];
+    renderTabel({
+      judul: 'Ringkasan per Bidang', infoKanan: `${bidangTerisi.length} bidang`, transisi: PPT_TRANS.pushLeft,
+      kolom, tinggiHeader: 0.42, tinggiBaris: 0.33, gapBaris: 0.04,
+      baris: bidangTerisi.map(b => [
+        { t: b.bidang, b: true, sz: 12.5 },
+        { t: String(b.list.length), sz: 12.5, align: 'ctr' },
+        { t: fmtRp(b.total), b: true, sz: 12.5, align: 'r' },
+        { t: fmtRp(b.realisasi), b: true, sz: 12.5, align: 'r', color: C.green },
+      ]),
+      totalRow: [
+        { t: 'TOTAL', b: true, sz: 12.5, color: C.green },
+        { t: String(proker.length), b: true, sz: 12.5, align: 'ctr', color: C.green },
+        { t: fmtRp(totalAnggaran), b: true, sz: 12.5, align: 'r', color: C.green },
+        { t: fmtRp(totalRealisasi), b: true, sz: 12.5, align: 'r', color: C.green },
+      ],
+    });
+  }
+
+  // ── 4. Sumber dana ──
+  if (dana.length) {
+    const kolom = [
+      { w: 4.9, label: 'Sumber Dana' },
+      { w: 2.6, label: 'Frekuensi' },
+      { w: 2.2, label: 'Target/Tahun', align: 'r' },
+      { w: 2.193, label: 'Realisasi', align: 'r' },
+    ];
+    renderTabel({
+      judul: 'Sumber Dana', infoKanan: `${dana.length} sumber  ·  ${pctDana}% terealisasi`, transisi: PPT_TRANS.wipeRight,
+      kolom, tinggiHeader: 0.42, tinggiBaris: 0.42, gapBaris: 0.05,
+      baris: dana.map(d => [
+        { t: potongTeks(d.nama_sumber, 46), b: true, sz: 12.5 },
+        { t: potongTeks(`${d.frekuensi || '-'}${Number(d.jumlah_unit) > 1 ? ' × ' + d.jumlah_unit : ''}`, 30), sz: 12, color: C.inkSoft },
+        { t: fmtRp(d.estimasi_total_tahun), b: true, sz: 12.5, align: 'r' },
+        { t: fmtRp(d.realisasi), b: true, sz: 12.5, align: 'r', color: C.green },
+      ]),
+      totalRow: [
+        { t: 'TOTAL', b: true, sz: 12.5, color: C.green },
+        { t: '', sz: 12 },
+        { t: fmtRp(totalTargetDana), b: true, sz: 12.5, align: 'r', color: C.green },
+        { t: fmtRp(totalRealisasiDana), b: true, sz: 12.5, align: 'r', color: C.green },
+      ],
+    });
+  }
+
+  // ── 5. Detail program per bidang (kartu; lanjut slide baru kalau penuh) ──
+  const KARTU_PAD_Y = 0.15, KARTU_GAP = 0.14, AKSEN_W = 0.065;
+  const TEKS_X_OFF = 0.16 + AKSEN_W + 0.18;
+  const TEKS_W = CONTENT_W - TEKS_X_OFF - 0.24;
+
+  function teksMeta(p) {
+    const st = (p.status || 'draft') === 'disetujui' ? 'Disetujui' : 'Draft';
+    const parts = [`Bulan: ${p.bulan_mulai || 'Belum ditentukan'}`, `Anggaran: ${fmtRp(p.anggaran)}`, `Status: ${st}`];
+    if ((p._laporan || []).length) parts.push(`Laporan: ${p._laporan.length}`);
+    return parts.join('  ·  ');
+  }
+  function ukurKartu(p, detail) {
+    const garisNama = jumlahBaris(p.nama_program || '(Tanpa nama)', TEKS_W, 17, 0.52);
+    const garisDetail = detail ? jumlahBaris(detail, TEKS_W, 12.5, 0.5) : 0;
+    const garisMeta = jumlahBaris(teksMeta(p), TEKS_W, 12.5, 0.5);
+    const h = KARTU_PAD_Y * 2 + garisNama * tinggiBaris(17)
+      + (garisDetail ? 0.05 + garisDetail * tinggiBaris(12.5) : 0)
+      + 0.07 + garisMeta * tinggiBaris(12.5);
+    return { h, garisNama, garisDetail, garisMeta };
+  }
+  function siapkanKartu(p) {
+    let detail = String(p.detail_program || '').trim();
+    let ukur = ukurKartu(p, detail);
+    const maksH = CONTENT_H - 0.02;
+    if (ukur.h > maksH) {
+      // Detail kepanjangan untuk satu slide → potong dengan elipsis biar tidak meluber
+      const sisa = maksH - (KARTU_PAD_Y * 2 + ukur.garisNama * tinggiBaris(17) + 0.05 + 0.07 + ukur.garisMeta * tinggiBaris(12.5));
+      const maksGaris = Math.max(1, Math.floor(sisa / tinggiBaris(12.5)));
+      const perChar = Math.max(8, Math.floor(TEKS_W / ((12.5 * 0.5) / 72)));
+      detail = potongTeks(detail.replace(/\s+/g, ' '), maksGaris * perChar);
+      ukur = ukurKartu(p, detail);
+    }
+    return { p, detail, h: Math.min(ukur.h, maksH) };
+  }
+  function gambarKartuProgram(slide, p, detail, y, h) {
+    const disetujui = (p.status || 'draft') === 'disetujui';
+    pptShapeXml(slide, { name: 'Kartu Program', geom: 'roundRect', x: MX, y, w: CONTENT_W, h, fill: C.white, line: C.line, lineW: 1 });
+    pptShapeXml(slide, { name: 'Aksen Program', x: MX + 0.16, y: y + 0.17, w: AKSEN_W, h: Math.max(0.2, h - 0.34), fill: disetujui ? C.green : C.gold });
+    const paras = [{ line: 105, runs: [{ t: p.nama_program || '(Tanpa nama)', sz: 17, b: true, color: C.ink, font: FB }] }];
+    if (detail) {
+      detail.split('\n').forEach((barisTeks, i) => paras.push({
+        line: 108, before: i === 0 ? 4 : 0,
+        runs: [{ t: barisTeks || ' ', sz: 12.5, color: C.inkSoft, font: FB }],
+      }));
+    }
+    const pemisah = { t: '  ·  ', sz: 12.5, color: C.inkSoft, font: FB };
+    const runsMeta = [
+      { t: 'Bulan: ', sz: 12.5, color: C.inkSoft, font: FB },
+      { t: p.bulan_mulai || 'Belum ditentukan', sz: 12.5, b: true, color: C.ink, font: FB },
+      pemisah,
+      { t: 'Anggaran: ', sz: 12.5, color: C.inkSoft, font: FB },
+      { t: fmtRp(p.anggaran), sz: 14, b: true, color: C.green, font: FB },
+      pemisah,
+      { t: 'Status: ', sz: 12.5, color: C.inkSoft, font: FB },
+      { t: disetujui ? 'Disetujui' : 'Draft', sz: 12.5, b: true, color: disetujui ? C.green : C.goldDark, font: FB },
+    ];
+    if ((p._laporan || []).length) runsMeta.push(
+      pemisah,
+      { t: 'Laporan: ', sz: 12.5, color: C.inkSoft, font: FB },
+      { t: String(p._laporan.length), sz: 12.5, b: true, color: C.ink, font: FB }
+    );
+    paras.push({ line: 108, before: 7, runs: runsMeta });
+    pptShapeXml(slide, { name: 'Teks Program', txBox: true, x: MX + TEKS_X_OFF, y: y + KARTU_PAD_Y, w: TEKS_W, h: h - KARTU_PAD_Y * 2, paras });
+  }
+
+  bidangTerisi.forEach(b => {
+    const kartuList = b.list.map(siapkanKartu);
+    const infoKanan = `${b.list.length} program  ·  ${fmtRp(b.total)}`;
+    let idx = 0, halamanKe = 0;
+    while (idx < kartuList.length) {
+      const s = pptNewSlide(C.cream, halamanKe === 0 ? PPT_TRANS.pushLeft : PPT_TRANS.fade);
+      slides.push(s);
+      tambahHeader(s, { title: b.bidang + (halamanKe > 0 ? ' (lanjutan)' : ''), right: infoKanan });
+      let y = CONTENT_TOP, adaDiHalaman = false;
+      while (idx < kartuList.length && (y + kartuList[idx].h <= CONTENT_BOTTOM + 0.001 || !adaDiHalaman)) {
+        gambarKartuProgram(s, kartuList[idx].p, kartuList[idx].detail, y, kartuList[idx].h);
+        y += kartuList[idx].h + KARTU_GAP;
+        idx++;
+        adaDiHalaman = true;
+      }
+      halamanKe++;
+    }
+  });
+
+  // Footer + nomor halaman (setelah total slide diketahui); cover tanpa footer
+  slides.forEach((s, i) => {
+    if (i > 0) tambahFooter(s, i + 1, slides.length);
+  });
+
+  return pptBuildPackage(slides, { title: `Program Kerja PPG ${tahun}${isDraft ? ' (Draft)' : ''}` });
+}
+
 /* ===== PAGE: PROGRAM KERJA PPG ===== */
 async function renderProker() {
   const main = document.getElementById('mainContent');
@@ -15007,7 +15599,8 @@ async function renderProker() {
           <p style="font-size:14px; font-weight:600; color:#111; margin:4px 0 0;">Tahun ${tahun} · TA ${getTahunAjaran()} ${isDraftMode ? '<span style="color:var(--gold); font-weight:800;">· 📝 MODE DRAFT</span>' : ''}</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          ${isDraftMode && allProker.length ? `<button class="btn btn-outline btn-sm" onclick="PK_bukaPresentasi()">🖥️ Presentasi Draft</button>` : ''}
+          ${isDraftMode && allProker.length ? `<button class="btn btn-green btn-sm" onclick="PK_downloadPPT()" title="Unduh presentasi Program Kerja (PowerPoint) siap tampil">⬇️ Download PPT</button>
+          <button class="btn btn-outline btn-sm" onclick="PK_bukaPresentasi()">🖥️ Presentasi Draft</button>` : ''}
           ${!isDraftMode && allProker.length ? `<button class="btn btn-outline btn-sm" onclick="PK_bukaEvaluasi()">📊 Mode Evaluasi Tahunan</button>` : ''}
         </div>
       </div>
@@ -15102,6 +15695,27 @@ async function renderProker() {
     renderPresentasiSlide();
     if (overlay.requestFullscreen) overlay.requestFullscreen().catch(() => {});
   };
+  // === DOWNLOAD PPT DRAFT (file .pptx siap dipresentasikan, termasuk transisi) ===
+  window.PK_downloadPPT = () => {
+    try {
+      showToast('Menyiapkan file PPT...');
+      const bytes = buildProkerPptx({ tahun, isDraft: isDraftMode, proker: allProker, dana: allDana });
+      const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Program_Kerja_PPG_${tahun}${isDraftMode ? '_Draft' : ''}.pptx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast('PPT berhasil diunduh ✓');
+    } catch (e) {
+      console.error(e);
+      showToast('Gagal membuat PPT: ' + e.message, true);
+    }
+  };
+
   window.PK_tutupPresentasi = () => {
     const overlay = document.getElementById('pkPresentasiOverlay');
     if (overlay) overlay.style.display = 'none';
