@@ -40,6 +40,39 @@ const sbGetCache = new Map();    // url → { t, v }
 const sbGetInflight = new Map(); // url → Promise (request yg masih jalan)
 function sbGetCacheClear() { try { sbGetCache.clear(); } catch (e) {} }
 
+// ── Istilah dapukan: DB tetap "PJP ...", yang tampil "Koordinator ..." ────────
+// Isi database SENGAJA TIDAK diubah: dapukan lama tersimpan sebagai "PJP ..."
+// (mis. "PJP Kelompok", "PJP KBM", "PJP Desa Sarpras", "PJP Kelompok KBM") supaya
+// tetap cocok dengan konfigurasi & data lama. Konversi dilakukan di batas data:
+//  · semua yang DIBACA → "Koordinator ..." (yang tampil di layar, PDF, ekspor)
+//  · semua yang DITULIS → dikembalikan ke "PJP ..." (database tetap seragam)
+// Dua-duanya idempoten, jadi aman dipanggil berulang (baca 2x tetap Koordinator,
+// tulis 2x tetap PJP).
+const dapukanTampil = (v) => typeof v === 'string' ? v.replace(/\bPJP\b/gi, 'Koordinator') : v;
+const dapukanDb = (v) => typeof v === 'string' ? v.replace(/\bKoordinator\b/gi, 'PJP') : v;
+// Baris ber-kolom `jabatan` (musyawarah_peserta, anggota) → versi tampilan
+const mapJabatanTampil = (rows) => Array.isArray(rows)
+  ? rows.map(r => (r && typeof r.jabatan === 'string') ? { ...r, jabatan: dapukanTampil(r.jabatan) } : r)
+  : rows;
+// Payload tulis ber-kolom `jabatan` → versi database
+const mapJabatanDb = (data) => (data && typeof data.jabatan === 'string')
+  ? { ...data, jabatan: dapukanDb(data.jabatan) } : data;
+// Baris musyawarah_absensi (jabatan_tamu + relasi musyawarah_peserta.jabatan) → tampilan
+const mapAbsensiTampil = (rows) => Array.isArray(rows) ? rows.map(r => {
+  if (!r) return r;
+  const out = { ...r };
+  if (typeof out.jabatan_tamu === 'string') out.jabatan_tamu = dapukanTampil(out.jabatan_tamu);
+  if (out.musyawarah_peserta && typeof out.musyawarah_peserta.jabatan === 'string') {
+    out.musyawarah_peserta = { ...out.musyawarah_peserta, jabatan: dapukanTampil(out.musyawarah_peserta.jabatan) };
+  }
+  return out;
+}) : rows;
+const mapAbsensiDb = (data) => (data && typeof data.jabatan_tamu === 'string')
+  ? { ...data, jabatan_tamu: dapukanDb(data.jabatan_tamu) } : data;
+// Baris musyawarah_konfigurasi (dapukan_wajib[]) → tampilan
+const mapKonfigTampil = (rows) => Array.isArray(rows) ? rows.map(r => (r && Array.isArray(r.dapukan_wajib))
+  ? { ...r, dapukan_wajib: r.dapukan_wajib.map(dapukanTampil) } : r) : rows;
+
 async function sbFetch(path, options = {}) {
   const url = `${SUPABASE_URL}/rest/v1/${path}`;
   const method = options.method || 'GET';
@@ -307,7 +340,7 @@ async function sbLogin(username, password) {
   if (!ok) throw new Error('Kata sandi salah.');
   if (user.status === 'pending') throw new Error('PENDING');
   if (user.status === 'rejected') throw new Error('REJECTED');
-  return user;
+  return mapJabatanTampil([user])[0];
 }
 
 // Panggil RPC login_anggota. Return:
@@ -344,7 +377,7 @@ async function sbLoginViaRpc(uname, password) {
   const user = row.profil;
   if (user.status === 'pending') throw new Error('PENDING');
   if (user.status === 'rejected') throw new Error('REJECTED');
-  return user;
+  return mapJabatanTampil([user])[0];
 }
 
 // Cek sandi (dipakai fitur ganti password sendiri). Utamakan RPC `cek_password`,
@@ -396,7 +429,7 @@ async function hashPassword(plain) {
 const sbUsers = {
   // password_hash sengaja TIDAK diambil: daftar user tidak butuh, dan makin sedikit
   // jalur baca hash makin kecil risikonya kalau database dikunci nanti.
-  getAll: () => sbFetch('anggota?select=id,username,nama_lengkap,role,jabatan,status,kelompok_id,desa_id,akses_menu,akses_lintas,no_hp,created_at&order=created_at.asc'),
+  getAll: () => sbFetch('anggota?select=id,username,nama_lengkap,role,jabatan,status,kelompok_id,desa_id,akses_menu,akses_lintas,no_hp,created_at&order=created_at.asc').then(mapJabatanTampil),
   getPending: () => sbFetch('anggota?status=eq.pending&select=id,username,nama_lengkap,role,kelompok_id,desa_id,created_at&order=created_at.asc'),
   // Statistik Dashboard cuma butuh ANGKA jumlah akun & pendaftar — dulu menarik seluruh
   // tabel anggota (358 baris ±158 KB) hanya untuk 2 angka. Sekarang header-only (±300 byte).
@@ -417,7 +450,7 @@ const sbUsers = {
         p_password: data.password_hash,
         p_nama: data.nama_lengkap,
         p_role: data.role,
-        p_jabatan: data.jabatan || '',
+        p_jabatan: dapukanDb(data.jabatan || ''),
         p_kelompok_id: data.kelompok_id || null,
         p_desa_id: data.desa_id || null,
       })
@@ -438,7 +471,7 @@ const sbUsers = {
     // Tidak cek response status — data sudah masuk
     return null;
   },
-  update: (id, data) => sbFetch(`anggota?id=eq.${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  update: (id, data) => sbFetch(`anggota?id=eq.${id}`, { method: 'PATCH', body: JSON.stringify(mapJabatanDb(data)) }),
   // "User Sedang Online" — heartbeat ringan + query yang aktif dalam N menit terakhir
   pingActive: (id) => sbFetch(`anggota?id=eq.${id}`, { method: 'PATCH', headers:{'Prefer':'return=minimal'}, body: JSON.stringify({ last_active: new Date().toISOString() }) }).catch(()=>{}),
   getOnline: (sinceIso) => sbFetch(`anggota?last_active=gte.${encodeURIComponent(sinceIso)}&status=eq.approved&select=id,nama_lengkap,role,kelompok_id,desa_id,last_active&order=last_active.desc`),
@@ -744,31 +777,34 @@ const sbMusyawarah = {
 };
 
 // ============ MUSYAWARAH PESERTA ============
+// Kolom `jabatan` = dapukan peserta. Disimpan di database sebagai "PJP ..." apa adanya,
+// tapi dibaca/ditulis lewat pemetaan dapukan (lihat dapukanTampil / dapukanDb di atas)
+// supaya yang tampil di aplikasi selalu "Koordinator ...".
 const sbMusPeserta = {
   getByKelompok: (kid) =>
-    sbFetch(`musyawarah_peserta?kelompok_id=eq.${kid}&aktif=eq.true&order=urutan,nama&select=*`),
+    sbFetch(`musyawarah_peserta?kelompok_id=eq.${kid}&aktif=eq.true&order=urutan,nama&select=*`).then(mapJabatanTampil),
   getByDesa: (desaId) =>
-    sbFetch(`musyawarah_peserta?desa_id=eq.${encodeURIComponent(desaId)}&aktif=eq.true&order=urutan,nama&select=*`),
+    sbFetch(`musyawarah_peserta?desa_id=eq.${encodeURIComponent(desaId)}&aktif=eq.true&order=urutan,nama&select=*`).then(mapJabatanTampil),
   getByDaerah: () =>
-    sbFetch(`musyawarah_peserta?level_daerah=eq.true&aktif=eq.true&order=urutan,nama&select=*`),
+    sbFetch(`musyawarah_peserta?level_daerah=eq.true&aktif=eq.true&order=urutan,nama&select=*`).then(mapJabatanTampil),
   insert: (data) => sbFetch('musyawarah_peserta', {
-    method:'POST', headers:{'Prefer':'return=representation'}, body:JSON.stringify(data)
-  }),
-  update: (id, data) => sbFetch(`musyawarah_peserta?id=eq.${id}`, { method:'PATCH', body:JSON.stringify(data) }),
+    method:'POST', headers:{'Prefer':'return=representation'}, body:JSON.stringify(mapJabatanDb(data))
+  }).then(mapJabatanTampil),
+  update: (id, data) => sbFetch(`musyawarah_peserta?id=eq.${id}`, { method:'PATCH', body:JSON.stringify(mapJabatanDb(data)) }).then(mapJabatanTampil),
   softDelete: (id) => sbFetch(`musyawarah_peserta?id=eq.${id}`, { method:'PATCH', body:JSON.stringify({aktif:false}) }),
 };
 
 // ============ MUSYAWARAH ABSENSI ============
 const sbMusAbsensi = {
   getByMusyawarah: (musId) =>
-    sbFetch(`musyawarah_absensi?musyawarah_id=eq.${musId}&select=*,musyawarah_peserta(nama,jabatan,no_hp,wa_link)&order=created_at`),
+    sbFetch(`musyawarah_absensi?musyawarah_id=eq.${musId}&select=*,musyawarah_peserta(nama,jabatan,no_hp,wa_link)&order=created_at`).then(mapAbsensiTampil),
   upsertPeserta: async (rows) => {
     // Supabase mungkin return 409, abaikan
     try {
       return await sbFetch('musyawarah_absensi?on_conflict=musyawarah_id,peserta_id', {
         method:'POST',
         headers:{'Prefer':'resolution=merge-duplicates,return=minimal'},
-        body:JSON.stringify(rows)
+        body:JSON.stringify(Array.isArray(rows) ? rows.map(mapAbsensiDb) : rows)
       });
     } catch(e) {
       if (e.message && e.message.includes('409')) return null;
@@ -778,8 +814,8 @@ const sbMusAbsensi = {
   insertTamu: async (data) => {
     try {
       return await sbFetch('musyawarah_absensi', {
-        method:'POST', headers:{'Prefer':'return=representation'}, body:JSON.stringify(data)
-      });
+        method:'POST', headers:{'Prefer':'return=representation'}, body:JSON.stringify(mapAbsensiDb(data))
+      }).then(mapAbsensiTampil);
     } catch(e) {
       if (e.message && e.message.includes('409')) {
         // Data mungkin sudah masuk, return dummy
@@ -789,11 +825,14 @@ const sbMusAbsensi = {
     }
   },
   delete: (id) => sbFetch(`musyawarah_absensi?id=eq.${id}`, { method:'DELETE' }),
-  update: (id, data) => sbFetch(`musyawarah_absensi?id=eq.${id}`, { method:'PATCH', body:JSON.stringify(data) }),
+  update: (id, data) => sbFetch(`musyawarah_absensi?id=eq.${id}`, { method:'PATCH', body:JSON.stringify(mapAbsensiDb(data)) }),
   deleteByMusyawarah: (musId) => sbFetch(`musyawarah_absensi?musyawarah_id=eq.${musId}`, { method:'DELETE' }),
 };
 
 // ============ MUSYAWARAH KONFIGURASI ============
+// `dapukan_wajib` disimpan di database sebagai "PJP ..." dan dibaca sebagai "Koordinator ..."
+// (pemetaan dapukan — lihat dapukanTampil/dapukanDb di atas) supaya daftar centang di
+// Konfigurasi Peserta Musyawarah sama persis dengan dapukan peserta di Data Pengurus.
 const sbMusKonfig = {
   get: async (level, kelompokId, desaId) => {
     // Coba spesifik dulu
@@ -803,16 +842,18 @@ const sbMusKonfig = {
     if (desaId) q += `&desa_id=eq.${encodeURIComponent(desaId)}`;
     else q += '&desa_id=is.null';
     let res = await sbFetch(q + '&select=*&limit=1');
-    if (res && res.length) return res;
+    if (res && res.length) return mapKonfigTampil(res);
     // Fallback: cari global (null/null)
     if (kelompokId || desaId) {
       const q2 = `musyawarah_konfigurasi?level_musyawarah=eq.${level}&kelompok_id=is.null&desa_id=is.null&select=*&limit=1`;
       res = await sbFetch(q2);
-      if (res && res.length) return res;
+      if (res && res.length) return mapKonfigTampil(res);
     }
     return [];
   },
   upsert: async (data) => {
+    // dapukan_wajib dari layar masih versi tampilan ("Koordinator ...") → simpan sbg "PJP ..."
+    const dapukanWajibDb = Array.isArray(data.dapukan_wajib) ? data.dapukan_wajib.map(dapukanDb) : data.dapukan_wajib;
     // Manual upsert karena unique constraint dengan NULL gagal di PostgreSQL
     let q = `musyawarah_konfigurasi?level_musyawarah=eq.${data.level_musyawarah}`;
     if (data.kelompok_id) q += `&kelompok_id=eq.${data.kelompok_id}`;
@@ -827,7 +868,8 @@ const sbMusKonfig = {
       // sebaliknya (Konfigurasi Peserta biasa cuma ngirim dapukan_wajib doang, gak sampe
       // ngosongin peserta_dikecualikan yg udah ada).
       const body = { dibuat_oleh: data.dibuat_oleh, updated_at: data.updated_at };
-      body.dapukan_wajib = data.dapukan_wajib !== undefined ? data.dapukan_wajib : existing[0].dapukan_wajib;
+      // existing[0].dapukan_wajib = nilai mentah dari database (sudah "PJP ..."), jangan dipetakan lagi
+      body.dapukan_wajib = dapukanWajibDb !== undefined ? dapukanWajibDb : existing[0].dapukan_wajib;
       body.peserta_dikecualikan = data.peserta_dikecualikan !== undefined ? data.peserta_dikecualikan : existing[0].peserta_dikecualikan;
       return await sbFetch(`musyawarah_konfigurasi?id=eq.${existing[0].id}`, {
         method: 'PATCH',
@@ -839,7 +881,7 @@ const sbMusKonfig = {
       return await sbFetch('musyawarah_konfigurasi', {
         method: 'POST',
         headers: {'Prefer':'return=representation'},
-        body: JSON.stringify(data),
+        body: JSON.stringify({ ...data, dapukan_wajib: dapukanWajibDb }),
       });
     }
   },
@@ -1223,6 +1265,10 @@ window.SB = {
   cekKelasSekolah,
   // Cek sinkron (tanpa nunggu network) — dipakai form supaya bisa digambar langsung.
   kelasSekolahSiap: () => _kelasSekolahAda !== false,
+  // Pemetaan istilah dapukan (DB "PJP ..." ⇄ tampilan "Koordinator ...") — dipakai app.js
+  // untuk data yang diambil lewat sbFetch langsung (bukan lewat helper di file ini).
+  dapukanTampil,
+  dapukanDb,
   pertemuan: sbPertemuan,
   jurnal: sbJurnal,
   absensi: sbAbsensi,

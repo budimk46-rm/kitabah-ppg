@@ -727,6 +727,9 @@ async function refreshRealUserData() {
     const rows = await sbFetch(`anggota?id=eq.${App.realUser.id}&select=id,username,nama_lengkap,role,status,kelompok_id,desa_id,wa_number,created_at,jabatan,akses_menu,akses_lintas,last_active,no_hp`);
     const fresh = rows?.[0];
     if (!fresh) return;
+    // Dapukan lama di database tersimpan "PJP ..." — yang dipakai di layar "Koordinator ..."
+    // (pemetaan terpusat di supabase.js; baris ini diambil lewat sbFetch langsung).
+    fresh.jabatan = SB.dapukanTampil(fresh.jabatan);
     // Hash tidak diambil lagi dari database; pertahankan yang sudah ada di sesi
     // supaya pencocokan sandi lama (sebelum RPC cek_password terpasang) tetap jalan.
     if (!fresh.password_hash && App.realUser.password_hash) fresh.password_hash = App.realUser.password_hash;
@@ -4051,7 +4054,7 @@ async function renderUsers() {
           ...wilayahPayload,
           ...aksesPayload
         });
-        target.nama_lengkap = toTitleCase(nama); target.username = username; target.jabatan = jabatan || null; target.no_hp = noHp || null; target.role = role;
+        target.nama_lengkap = toTitleCase(nama); target.username = username; target.jabatan = jabatan ? SB.dapukanTampil(jabatan) : null; target.no_hp = noHp || null; target.role = role;
         Object.assign(target, wilayahPayload);
         if (roleBerubah) target.akses_menu = null;
         logActivity('ubah', 'Kelola Pengguna', `Edit data user: ${target.nama_lengkap}`);
