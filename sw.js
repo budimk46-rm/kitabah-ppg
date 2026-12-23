@@ -4,7 +4,7 @@
    supaya kunjungan ulang tetap cepat walau sinyal lemah.
    ============================================================ */
 
-const CACHE_NAME = 'ppg-siduta-cache-v36';
+const CACHE_NAME = 'ppg-siduta-cache-v37';
 
 const APP_SHELL = [
   './index.html',

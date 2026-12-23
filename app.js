@@ -46,7 +46,7 @@ const ROLE_LABELS = {
   daerah: 'Level Daerah',
   desa: 'Level Desa',
   desa_view: 'Pengelola Desa',
-  pjp_kelompok: 'PJP Kelompok',
+  pjp_kelompok: 'Koordinator Kelompok',
   wali_kbm: 'Wali KBM',
   guru: 'Guru Generus',
   kelompok: 'Pengelola Kelompok',
@@ -1988,7 +1988,7 @@ const NAV_ITEMS = {
     { id: 'settings', icon: cogIcon(), label: 'Pengaturan' },
   ],
   // Pengelola Desa (Ulil Amri Desa) — level Desa, TAPI READ-ONLY. Menu-nya SAMA PERSIS
-  // kayak 'desa' (PJP Desa) di atas, biar bisa lihat semua yang sama — cuma gak bisa
+  // kayak 'desa' (Koordinator Desa) di atas, biar bisa lihat semua yang sama — cuma gak bisa
   // edit apapun (canEdit di tiap halaman terkait sengaja gak nyantumin role ini).
   desa_view: [
     { id: 'dashboard', icon: gridIcon(), label: 'Dashboard Desa' },
@@ -2082,7 +2082,7 @@ const NAV_ITEMS = {
     // menampilkannya untuk role kelompok (lihat getQuickMenuItems). Dulu menu ini
     // lupa didaftarkan di sini, jadi user kelompok bisa melihat kartunya tapi saat
     // diklik renderPage() menolak dengan "Akses Ditolak". Tampilan tetap read-only
-    // (canEdit di renderSarpras hanya untuk admin & PJP Kelompok).
+    // (canEdit di renderSarpras hanya untuk admin & Koordinator Kelompok).
     { id: 'sarpras', icon: boxIcon(), label: 'Data Sarpras' },
     { id: 'pengurus', icon: contactIcon(), label: 'Data Pengurus' },
     { id: 'data_jamaah', icon: usersIcon(), label: 'Data Jamaah' },
@@ -2096,7 +2096,7 @@ const NAV_ITEMS = {
 };
 
 // Menu "Kelola Kelas Generus" cuma untuk pengelola kelas tingkat kelompok
-// (PJP Kelompok, Wali KBM, Guru Generus) + admin. Role monitoring (daerah/desa/
+// (Koordinator Kelompok, Wali KBM, Guru Generus) + admin. Role monitoring (daerah/desa/
 // desa_view) & Pengelola Kelompok tidak perlu — walaupun akun lama masih menyimpan
 // 'kelola_kelas' di akses_menu/akses_lintas dari sebelum aturan ini berlaku.
 const KELOLA_KELAS_ROLES = ['admin', 'pjp_kelompok', 'wali_kbm', 'guru'];
@@ -2132,7 +2132,7 @@ function getAllowedMenuIds(u) {
 }
 
 function llMenuOptions(level, selected) {
-  const navKey = level === 'kelompok' ? 'pjp_kelompok' : level; // akses lintas kelompok setara PJP Kelompok (edit penuh)
+  const navKey = level === 'kelompok' ? 'pjp_kelompok' : level; // akses lintas kelompok setara Koordinator Kelompok (edit penuh)
   const items = (NAV_ITEMS[navKey] || []).filter(i => i.id !== 'dashboard' && i.id !== 'settings');
   return items.map(i => `<option value="${i.id}" ${i.id===selected?'selected':''}>${escHtml(i.label)}</option>`).join('');
 }
@@ -2634,8 +2634,8 @@ async function renderDashboard() {
   // berkurang), status otomatis balik jadi "perlu konfirmasi ulang" — tapi edit data diri
   // (nama/alamat/dll tanpa mengubah JUMLAH) tidak memicu ini.
   const taAktif = getTahunAjaran();
-  let konfirmasiPendataanStatus = null; // 'belum' | 'berubah' | 'valid' — dipakai PJP Kelompok
-  let konfirmasiRow = null; // row konfirmasi terakhir milik kelompok sendiri (PJP Kelompok)
+  let konfirmasiPendataanStatus = null; // 'belum' | 'berubah' | 'valid' — dipakai Koordinator Kelompok
+  let konfirmasiRow = null; // row konfirmasi terakhir milik kelompok sendiri (Koordinator Kelompok)
   let jumlahGenerusSkrg = 0, jumlahJamaahSkrg = 0;
   let konfirmasiBelumList = []; // dipakai admin: nama kelompok yg belum/perlu konfirmasi ulang
   // kelompokId -> 'belum'|'berubah'|'valid' — dipakai jg sama rangking (lihat sortByTingkatanAvg)
@@ -3303,7 +3303,7 @@ async function renderKurikulum() {
   }
   const rows = App.cache.materi;
 
-  // Ambil progress kalau role level kelompok (semua peran: PJP Kelompok, Wali KBM, Guru, Kelompok)
+  // Ambil progress kalau role level kelompok (semua peran: Koordinator Kelompok, Wali KBM, Guru, Kelompok)
   let progressSet = new Set();
   const KELOMPOK_ROLES = ['kelompok', 'pjp_kelompok', 'wali_kbm', 'guru'];
   if (KELOMPOK_ROLES.includes(App.user.role) && App.user.kelompok_id) {
@@ -3988,7 +3988,7 @@ async function renderUsers() {
             <option value="">— Belum dipilih —</option>
             ${kelompokList.slice().sort((a,b)=>(a.nama||'').localeCompare(b.nama||'')).map(k => `<option value="${k.id}" ${k.id===target.kelompok_id?'selected':''}>${escHtml(k.nama)}${k.desa_id ? ' · ' + escHtml(desaMap[k.desa_id] || k.desa_id) : ''}</option>`).join('')}
           </select>
-          <div style="font-size:11px; color:var(--ink-soft); margin-top:3px;">Wajib untuk PJP Kelompok / Wali KBM / Guru Generus / Pengelola Kelompok.</div>
+          <div style="font-size:11px; color:var(--ink-soft); margin-top:3px;">Wajib untuk Koordinator Kelompok / Wali KBM / Guru Generus / Pengelola Kelompok.</div>
         </div>
         <div id="eudWilayahNote" style="font-size:11.5px; color:var(--ink-soft); display:none; margin-bottom:4px;">Level Daerah &amp; Admin tidak butuh desa/kelompok — aksesnya lintas wilayah.</div>
         <div style="font-size:11.5px; color:var(--ink-soft); margin-top:4px;">Ganti username berarti user harus login pakai username baru mulai sekarang. Pastikan sudah diinfokan ke yang bersangkutan.</div>
@@ -4543,7 +4543,7 @@ async function renderSantri() {
       });
     });
   } else {
-    // Kelompok/PJP: total kelompok + detail per kelas
+    // Kelompok/Koordinator: total kelompok + detail per kelas
     const klp = filteredKelompok[0];
     tabelBody += statRow(klp?.nama || 'Kelompok Saya', statsTotal, true);
 
@@ -5583,7 +5583,7 @@ async function renderKelolaKelas() {
           ${selectedKelompokId ? `<button class="btn btn-outline btn-sm" style="min-width:170px; justify-content:center;" onclick="STR_importPresensi()">📅 Import Rekap Presensi</button>` : ''}
           ${u.role === 'desa' || isAdminForm
             ? `<button class="btn btn-outline btn-sm" style="border-color:var(--green); min-width:130px;" onclick="STR_addKelasGabungan()">+ Kelas Gabungan</button>`
-            : `<button class="btn btn-outline btn-sm" style="min-width:130px; opacity:.5; cursor:not-allowed; border-color:var(--line); color:var(--ink-soft);" onclick="showToast('Menu ini khusus PJP Desa. Kalau memang perlu, minta admin tambahkan Akses Lintas Peran (Level Desa) untuk Kelola Kelas Generus di akunmu.', true)" title="Khusus PJP Desa">+ Kelas Gabungan</button>`}
+            : `<button class="btn btn-outline btn-sm" style="min-width:130px; opacity:.5; cursor:not-allowed; border-color:var(--line); color:var(--ink-soft);" onclick="showToast('Menu ini khusus Koordinator Desa. Kalau memang perlu, minta admin tambahkan Akses Lintas Peran (Level Desa) untuk Kelola Kelas Generus di akunmu.', true)" title="Khusus Koordinator Desa">+ Kelas Gabungan</button>`}
           ${selectedKelasId ? `
           <button class="btn btn-green btn-sm" style="min-width:130px;" onclick="STR_addSantri()">+ Tambah Santri</button>` : ''}
           ${selectedKelasId ? `
@@ -8660,7 +8660,7 @@ async function renderMonitorMus() {
     const pctGuruAll = totalKlp ? Math.round(guruDone/totalKlp*100) : 0;
     const pctUnsurAll = totalKlp ? Math.round(unsurDone/totalKlp*100) : 0;
 
-    // Status PJP Desa (admin/daerah only)
+    // Status Koordinator Desa (admin/daerah only)
     let desaMusHtml = '';
     let pjpDesaDone = 0;
     const totalDesa = Object.keys(DESA_NAMA_MAP).length;
@@ -8678,13 +8678,13 @@ async function renderMonitorMus() {
       desaMusHtml = `
         <div class="card" style="margin-bottom:14px; padding:0; overflow:hidden;">
           <div style="background:#1a5c3a; padding:10px 16px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-            <div style="font-weight:800; font-size:14px; color:#fff;">🏛️ Musyawarah PJP Desa</div>
+            <div style="font-weight:800; font-size:14px; color:#fff;">🏛️ Musyawarah Koordinator Desa</div>
             <div style="font-size:11px; color:rgba(255,255,255,.8);">${pjpDesaDone}/${totalDesa} terlaksana (${pctPD}%)</div>
           </div>
           <div class="table-wrap"><table style="width:100%; border-collapse:collapse;">
             <thead><tr style="background:#1a5c3a;">
               <th style="padding:7px 10px; text-align:left; font-size:11px; color:#fff;">Desa</th>
-              <th style="padding:7px 8px; text-align:center; font-size:11px; color:#fff;">Mus. PJP Desa</th>
+              <th style="padding:7px 8px; text-align:center; font-size:11px; color:#fff;">Mus. Koordinator Desa</th>
             </tr></thead>
             <tbody>
               ${desaStatus.map(d => {
@@ -8724,7 +8724,7 @@ async function renderMonitorMus() {
         </div>
         ${(isAdmin||isDaerah) ? `<div class="stat-card">
           <div class="stat-num" style="color:${pjpDesaDone>=totalDesa?'var(--green)':pjpDesaDone>=3?'#e6a817':'var(--rose)'};">${pjpDesaDone}/${totalDesa}</div>
-          <div class="stat-label">Mus. PJP Desa</div>
+          <div class="stat-label">Mus. Koordinator Desa</div>
           <div style="font-size:11px; color:var(--ink-soft);">${Math.round(pjpDesaDone/totalDesa*100)}%</div>
         </div>` : ''}
         <div class="stat-card">
@@ -8793,7 +8793,7 @@ async function renderSarpras() {
   } else if (u.kelompok_id) {
     allData = await SB.sarpras.getByKelompok(u.kelompok_id) || [];
     // Auto-create item master jika belum ada — HANYA untuk yang berhak mengedit
-    // (admin & PJP Kelompok). Role read-only (kelompok/wali_kbm) tidak boleh
+    // (admin & Koordinator Kelompok). Role read-only (kelompok/wali_kbm) tidak boleh
     // memicu penulisan data hanya karena membuka halaman ini.
     if (canEdit && !allData.length) {
       const batch = masterItems.map(item => ({
@@ -8811,13 +8811,13 @@ async function renderSarpras() {
 
   function render() {
     if (isRekap) { renderRekap(); return; }
-    // === PJP Kelompok view ===
+    // === Koordinator Kelompok view ===
     const klpNama = kelompokMap[u.kelompok_id]?.nama || u.kelompok_id;
     // Kelompok yang belum punya satu baris pun di tabel `sarpras` tetap ditampilkan
     // daftar item master-nya (status kosong). Dulu halamannya kosong total kalau
-    // user-nya read-only: seeding otomatis cuma jalan untuk PJP/admin, sedangkan
+    // user-nya read-only: seeding otomatis cuma jalan untuk Koordinator/admin, sedangkan
     // role `kelompok` & `wali_kbm` tidak boleh menulis — jadi tidak ada yang pernah
-    // membuatkan barisnya (kasus Tundungan 1 yang tidak punya akun PJP).
+    // membuatkan barisnya (kasus Tundungan 1 yang tidak punya akun Koordinator).
     const pakaiMasterSaja = !allData.length;
     const rowsData = pakaiMasterSaja
       ? masterItems.map(nama => ({ id: null, nama_item: String(nama || '').toUpperCase(), status: null, kondisi: null, keterangan: null }))
@@ -8913,13 +8913,13 @@ async function renderSarpras() {
       </div>`).join('') : '<div class="card"><p style="color:var(--green); font-weight:600;">✅ Semua item dalam kondisi baik!</p></div>';
 
     // Data lengkap per kelompok — semua item (bukan cuma yg bermasalah), tampilan sama
-    // kayak yg dilihat PJP Kelompok sendiri, tapi read-only (tanpa tombol edit/hapus)
+    // kayak yg dilihat Koordinator Kelompok sendiri, tapi read-only (tanpa tombol edit/hapus)
     const kelompokScopeSarpras = isDesa
       ? (App.cache.kelompok||[]).filter(k => k.desa_id === u.desa_id)
       : (App.cache.kelompok||[]);
 
     // Kelompok yang sama sekali belum punya baris `sarpras`. Seeding normal cuma
-    // jalan saat PJP kelompoknya membuka halaman ini, jadi kelompok tanpa akun PJP
+    // jalan saat Koordinator kelompoknya membuka halaman ini, jadi kelompok tanpa akun Koordinator
     // (mis. Tundungan 1) tidak pernah dapat item master dan tampil 0 item di rekap.
     const kelompokKosong = kelompokScopeSarpras.filter(k => !allData.some(d => d.kelompok_id === k.id));
     window.SP_lengkapiMaster = async () => {
@@ -11551,7 +11551,7 @@ async function renderPenerobosanDesa() {
 
       ${totalBelumDiketahui ? `<div class="card" style="margin-bottom:14px; border:1.5px solid var(--rose); background:var(--rose-soft);">
         <div style="font-size:12.5px; color:var(--rose); font-weight:700;">⚠️ ${totalBelumDiketahui} jamaah (gabungan semua kelompok di desa ini) belum ada tanggal lahirnya di Data Jamaah</div>
-        <div style="font-size:11.5px; color:var(--ink-soft); margin-top:3px;">Orang-orang ini tidak ikut terhitung di jumlah otomatis di bawah — usianya tidak bisa ditentukan. Minta PJP Kelompok terkait melengkapi tanggal lahirnya di Data Jamaah supaya ikut terhitung.</div>
+        <div style="font-size:11.5px; color:var(--ink-soft); margin-top:3px;">Orang-orang ini tidak ikut terhitung di jumlah otomatis di bawah — usianya tidak bisa ditentukan. Minta Koordinator Kelompok terkait melengkapi tanggal lahirnya di Data Jamaah supaya ikut terhitung.</div>
       </div>` : ''}
 
       <div class="card" style="margin-bottom:14px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -12152,7 +12152,7 @@ async function ambilNamaJamaahKelompok(kelompokId) {
   // Tandai (info saja, modal ini read-only) nama yang sebenarnya sudah jadi Data Jamaah resmi
   // di kelompok LAIN satu desa — kejadiannya lewat jalur kelas (Data Santri) yg kelompok_id-nya
   // beda dari kelompok jamaah aslinya, jadi nongol dobel. Perbaikannya lewat halaman Data Jamaah
-  // PJP Kelompok yang bersangkutan (tombol "Kembalikan ke Asal").
+  // Koordinator Kelompok yang bersangkutan (tombol "Kembalikan ke Asal").
   const kelompokIni = (App.cache.kelompok||[]).find(k => k.id === kelompokId);
   if (kelompokIni && santriVirtual.length) {
     const siblingIds = (App.cache.kelompok||[]).filter(k => k.desa_id === kelompokIni.desa_id && k.id !== kelompokId).map(k => k.id);
@@ -12235,7 +12235,7 @@ function jumlahkanCounts(daftarCounts) {
   return hasil;
 }
 
-/* --- Mode entri: PJP Kelompok --- */
+/* --- Mode entri: Koordinator Kelompok --- */
 async function renderJamaahEntry() {
   const main = document.getElementById('mainContent');
   const u = App.user;
@@ -12399,7 +12399,7 @@ async function renderJamaahEntry() {
     globalLinkedAnakJamaahIds = new Set(allLinks.filter(l => l.anak_jamaah_id).map(l => l.anak_jamaah_id));
 
     // Deteksi kemiripan nama dgn Data Santri yg SUDAH ADA — buat jamaah yg BELUM ditautkan
-    // (x.santri_id kosong), supaya PJP ketahuan SEBELUM klik "Jadikan Santri" kalau ternyata
+    // (x.santri_id kosong), supaya Koordinator ketahuan SEBELUM klik "Jadikan Santri" kalau ternyata
     // orangnya sudah pernah didaftarkan sebagai Santri lewat jalur lain (input manual/import Excel
     // lama), jadi gak bikin data dobel di kelas.
     const normNama = (s) => (s||'').toLowerCase().trim().replace(/\s+/g,' ');
@@ -13754,7 +13754,7 @@ async function renderJamaahRekap() {
 
   // Ambil hitungan LANGSUNG dari fungsi kanonik yang sama dipakai halaman Data Jamaah tiap
   // kelompok (& Penerobosan Pusat) — BUKAN nge-fetch mentahan terus hitung ulang sendiri di
-  // sini. Jadi rekap Desa/Daerah ini DIJAMIN sama persis angkanya sama yang dilihat PJP
+  // sini. Jadi rekap Desa/Daerah ini DIJAMIN sama persis angkanya sama yang dilihat Koordinator
   // Kelompok masing-masing, gak akan pernah beda lagi krn sumbernya emang satu.
   // Dulu Desa ikut narik SEMUA kelompok se-daerah (buat kartu "Total Se-Daerah" yg SEKARANG
   // udah dibuang krn bikin bingung — lihat totalSeDaerahHtml di bawah) — sekarang Desa cukup
@@ -14548,7 +14548,7 @@ async function renderRaportCaberawit() {
       drawT(`Sidoarjo, ${today.getDate()} - ${today.getMonth()+1} - ${today.getFullYear()}`, { x: PW-MR-140, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
       y -= 30;
       const sigColW = contentW / 3;
-      ['PJP Kelompok','Wali KBM','Guru Kelas'].forEach((lbl, i) => {
+      ['Koordinator Kelompok','Wali KBM','Guru Kelas'].forEach((lbl, i) => {
         drawT(lbl, { x: ML + i*sigColW, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
       });
       y -= 35;
@@ -16632,14 +16632,14 @@ const MUSYAWARAH_LEVEL = {
   guru_generus:   { label: 'Musyawarah Guru Generus', icon: '👨‍🏫', warna: 'badge-green', roles: ['pjp_kelompok','wali_kbm','guru','kelompok','admin'] },
   unsur_5:        { label: 'Musyawarah 5 Unsur Kelompok', icon: '🤝', warna: 'badge-gold', roles: ['pjp_kelompok','kelompok','admin'] },
   kelompok_umum:  { label: 'Musyawarah Kelompok', icon: '🕌', warna: 'badge-green', roles: ['pjp_kelompok','kelompok','admin'] },
-  pjp_desa:       { label: 'Musyawarah PJP Desa', icon: '🏘️', warna: 'badge-rose', roles: ['desa','desa_view','pjp_kelompok','admin'] },
+  pjp_desa:       { label: 'Musyawarah Koordinator Desa', icon: '🏘️', warna: 'badge-rose', roles: ['desa','desa_view','pjp_kelompok','admin'] },
   musyawarah_desa:{ label: 'Musyawarah Desa', icon: '📜', warna: 'badge-gold', roles: ['desa','desa_view','pjp_kelompok','daerah','admin'] },
   ppg_daerah:     { label: 'Musyawarah PPG Daerah', icon: '🏛️', warna: 'badge-gray', roles: ['daerah','desa','desa_view','admin'] },
 };
 
 // Level yang peserta-nya gabungan 2 sumber (pengurus Desa + perwakilan tiap Kelompok di
 // desa itu) — dipakai di banyak tempat (load peserta, grouping tampilan, konfigurasi dapukan
-// wajib) supaya "Musyawarah Desa" otomatis ikut pola yang sama persis dengan "PJP Desa",
+// wajib) supaya "Musyawarah Desa" otomatis ikut pola yang sama persis dengan "Koordinator Desa",
 // tanpa nulis ulang logikanya.
 const MUSYAWARAH_DESA_GABUNGAN = ['pjp_desa', 'musyawarah_desa'];
 
@@ -16699,12 +16699,12 @@ async function renderMusyawarah() {
       const daerahMus = await SB.musyawarah.getByLevel('ppg_daerah') || [];
       allMusyawarah = [...desaMus, ...klpMus, ...daerahMus];
     } else if (u.kelompok_id) {
-      // Kelompok: musyawarah kelompok sendiri + PJP desa sendiri + ppg_daerah
+      // Kelompok: musyawarah kelompok sendiri + Koordinator desa sendiri + ppg_daerah
       const klpMus = await SB.musyawarah.getByKelompok(u.kelompok_id) || [];
       if (!App.cache.kelompok) App.cache.kelompok = await SB.kelompok.getAll();
       const myKlp = (App.cache.kelompok||[]).find(k => k.id === u.kelompok_id);
       const myDesaId = myKlp?.desa_id || u.desa_id;
-      // Hanya PJP Desa / Musyawarah Desa dari desa sendiri
+      // Hanya Koordinator Desa / Musyawarah Desa dari desa sendiri
       let desaMus = [];
       if (myDesaId) {
         const desaLevelResults = await Promise.all(MUSYAWARAH_DESA_GABUNGAN.map(lv => SB.musyawarah.getByLevel(lv)));
@@ -16734,7 +16734,7 @@ async function renderMusyawarah() {
   let showAllBulan = false;
 
   // Auto-detect default level musyawarah: kalau role ini cuma bisa BIKIN 1 jenis musyawarah,
-  // langsung pakai itu (gak perlu pilih). Kalau lebih dari 1 (mis. Desa sekarang bisa PJP Desa
+  // langsung pakai itu (gak perlu pilih). Kalau lebih dari 1 (mis. Desa sekarang bisa Koordinator Desa
   // ATAU Musyawarah Desa; Admin bisa semua), tampilkan pilihan (dropdown/kartu) dulu.
   let defaultLevel = createLevels.length === 1 ? createLevels[0] : '';
 
@@ -17211,7 +17211,7 @@ async function renderMusyawarah() {
           </div>`;
 
       } else if (MUSYAWARAH_DESA_GABUNGAN.includes(level) && !u.desa_id) {
-        // Admin pilih PJP Desa / Musyawarah Desa — perlu pilih desa dulu
+        // Admin pilih Koordinator Desa / Musyawarah Desa — perlu pilih desa dulu
         const DESA_LIST = [
           {id:'D1',nama:'Desa Barat 1'},{id:'D2',nama:'Desa Barat 2'},
           {id:'D3',nama:'Desa Tengah 1'},{id:'D4',nama:'Desa Tengah 2'},
@@ -17517,7 +17517,7 @@ async function renderMusyawarah() {
     // Filter berdasarkan konfigurasi dapukan wajib
     let pesertaSetelahDapukan;
     if (dapukanWajib.length > 0 && MUSYAWARAH_DESA_GABUNGAN.includes(level)) {
-      // PJP Desa / Musyawarah Desa: dapukan di checklist Konfigurasi adalah nama jabatan
+      // Koordinator Desa / Musyawarah Desa: dapukan di checklist Konfigurasi adalah nama jabatan
       // PERSIS dari Data Pengurus (bukan kategori umum), jadi cocokkan EXACT — sama seperti
       // yg dipakai di modal Absensi notulensi yg sudah ada. Kalau dipaksa "contains" kayak
       // di bawah, dapukan lain yg kebetulan satu kata (mis. "Ketua" nyangkut ke "Wakil Ketua")
@@ -18208,7 +18208,7 @@ function urutkanPesertaDaerah(list) {
   });
 }
 
-// Urutan tampil peserta Musyawarah PJP Desa di layar Absensi (mirip pola PPG Daerah di
+// Urutan tampil peserta Musyawarah Koordinator Desa di layar Absensi (mirip pola PPG Daerah di
 // atas, cuma 1 tingkat lebih rendah — desa jadi "atas", kelompok2 di desa itu jadi
 // "kelompok anak"):
 // 1. Unsur 4S Desa
@@ -18291,7 +18291,7 @@ async function openMusAbsensiModal(musId, level, u) {
       let p1 = await SB.musPeserta.getByDesa(desaId);
       let p2 = desaNama !== desaId ? await SB.musPeserta.getByDesa(desaNama) : [];
       // Sekalian tarik pengurus level KELOMPOK di desa ini juga — krn Konfigurasi Peserta
-      // Musyawarah PJP Desa MEMANG nawarin pilihan dapukan dari kelompok2 di desa itu juga
+      // Musyawarah Koordinator Desa MEMANG nawarin pilihan dapukan dari kelompok2 di desa itu juga
       // (bukan cuma dapukan level desa doang), jadi daftar peserta di sini WAJIB sinkron.
       if (!App.cache.kelompok) App.cache.kelompok = await SB.kelompok.getAll();
       const klpDiDesaIni = (App.cache.kelompok||[]).filter(k => k.desa_id === desaId);
@@ -18617,7 +18617,7 @@ async function renderLiveChat() {
 
   let messages = (await SB.chat.getRecent(100) || []).reverse(); // urut lama → baru
 
-  const ROLE_SHORT = { admin:'Admin', daerah:'Daerah', desa:'Desa', pjp_kelompok:'PJP Klp', wali_kbm:'Wali KBM', guru:'Guru', kelompok:'Klp' };
+  const ROLE_SHORT = { admin:'Admin', daerah:'Daerah', desa:'Desa', pjp_kelompok:'Koor. Klp', wali_kbm:'Wali KBM', guru:'Guru', kelompok:'Klp' };
 
   function fmtJam(iso) {
     return new Date(iso).toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' });
@@ -19116,7 +19116,7 @@ async function renderSettings() {
         </button>` : ''}
         ${['desa','admin'].includes(u.role) ? `
         <button style="padding:8px; border:1.5px solid var(--line); border-radius:8px; background:var(--white); cursor:pointer; font-size:12px; font-weight:600; color:var(--green); text-align:left;" onclick="SET_konfig('pjp_desa')">
-          🏘️ Konfig Mus. PJP Desa
+          🏘️ Konfig Mus. Koordinator Desa
         </button>
         <button style="padding:8px; border:1.5px solid var(--line); border-radius:8px; background:var(--white); cursor:pointer; font-size:12px; font-weight:600; color:var(--green); text-align:left;" onclick="SET_konfig('musyawarah_desa')">
           📜 Konfig Mus. Desa
@@ -19133,7 +19133,7 @@ async function renderSettings() {
       <div class="fw-bold" style="color:var(--green); font-size:15px; margin-bottom:8px;">🎓 Naik Kelas Tahunan</div>
       <p style="font-size:13px; color:var(--ink-soft); margin:0 0 12px;">
         Proses kenaikan kelas generus setiap awal tahun ajaran baru (Juli).
-        Sistem otomatis mendeteksi berdasarkan usia, PJP bisa koreksi dan tentukan kelas tujuan.
+        Sistem otomatis mendeteksi berdasarkan usia, Koordinator bisa koreksi dan tentukan kelas tujuan.
       </p>
       <button class="btn btn-gold" onclick="SET_naikKelas()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
@@ -19331,7 +19331,7 @@ async function openKonfigMusyawarahModal(levelMus, u) {
   let allPesertaForKonfig = [];
   // Khusus pjp_desa: dipisah 2 sumber (desa vs kelompok) biar bisa ditampilkan 2 bagian
   // terpisah di Konfigurasi — user Desa bisa pilih bebas dari dapukan level Desa MAUPUN
-  // level Kelompok yang wajib ikut musyawarah PJP Desa.
+  // level Kelompok yang wajib ikut musyawarah Koordinator Desa.
   let pesertaDesaSaja = [], pesertaKelompokSaja = [];
   try {
     if (levelMus === 'ppg_daerah') {
@@ -19406,7 +19406,7 @@ async function openKonfigMusyawarahModal(levelMus, u) {
         </label>`).join('');
     }
 
-    // Level PJP Desa / Musyawarah Desa: dipecah 2 bagian (Level Desa & Level Kelompok) biar
+    // Level Koordinator Desa / Musyawarah Desa: dipecah 2 bagian (Level Desa & Level Kelompok) biar
     // user Desa bisa pilih bebas dari dapukan level manapun yg wajib ikut musyawarah ini.
     const bodyChecklist = MUSYAWARAH_DESA_GABUNGAN.includes(levelMus) ? `
       <div style="margin-bottom:10px;">
@@ -19606,7 +19606,7 @@ async function openKelolaMusPesertaModal(refId, u, mode='kelompok') {
     const jabSuggMap = {
       daerah: ['Ulil Amri Daerah','Penghar PPG','Bidang Kurikulum','Bidang Tenaga Pendidik','Bidang Seni & Olahraga','Bidang Kemandirian','Bidang Keputrian','Bidang KMM Daerah','Bidang Tahfidz','Bidang Sarpras','Bidang Penggalang Dana','Bidang BK'],
       desa: ['Ulil Amri Desa','Bidang Kurikulum','Bidang Tahfidz','Bidang Tenaga Pendidik','Bidang Kemandirian','Bidang Seni & Olahraga','Bidang Penggalang Dana','Bidang Sarpras','Bidang Kegiatan MM (KMM)','Bidang Keputrian','BK Desa'],
-      kelompok_guru: ['PJP Kelompok','Wali KBM Caberawit','Wali KBM Pra Remaja','Wali KBM Remaja','Wali KBM Pra Nikah','Guru Caberawit','Guru Pra Remaja','Guru Remaja','Guru Pra Nikah'],
+      kelompok_guru: ['Koordinator Kelompok','Wali KBM Caberawit','Wali KBM Pra Remaja','Wali KBM Remaja','Wali KBM Pra Nikah','Guru Caberawit','Guru Pra Remaja','Guru Remaja','Guru Pra Nikah'],
       kelompok_5unsur: ['Ulil Amri Kelompok','Bagian Pembiayaan dan Pengadaan Fasilitas','Pengurus Muda Mudi Kelompok','Sekretaris','Bendahara','Bidang Kelompok'],
       kelompok: ['MT','MS','Asisten Guru Generus','Bidang Penggalang Dana','Bidang Sarpras','Bidang Kegiatan MM (KMM)','Bidang Keputrian','BK Kelompok','Wali KBM','Guru','Ulil Amri'],
     };
