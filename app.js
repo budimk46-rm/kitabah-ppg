@@ -276,6 +276,24 @@ function escHtml(s) {
     ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+// Font standar pdf-lib (Helvetica/WinAnsi) TIDAK bisa encode emoji atau karakter di luar
+// Latin-1. Satu emoji saja — mis. "🙏" yang biasa ditulis guru di catatan raport —
+// bikin seluruh PDF gagal dibuat ("WinAnsi cannot encode ..."). Semua teks dinamis yang
+// mau digambar ke PDF wajib lewat pdfSafe() dulu: tipografi umum dipetakan ke padanan
+// ASCII, sisanya yang tidak ter-encode dibuang (bukan dilempar error).
+function pdfSafe(s) {
+  return String(s ?? '')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2013\u2014\u2015]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/[\u2022\u25CF\u25AA]/g, '-')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\uFE0F/g, '')                    // variation selector (mis. setelah ❤️)
+    .replace(/[\uD800-\uDFFF]/g, '')           // emoji di luar BMP (surrogate pair)
+    .replace(/[^\t\n\r\x20-\xFF]/g, '');       // sisanya: di luar jangkauan WinAnsi
+}
+
 // Toggle lihat/sembunyikan kata sandi — dipakai di SEMUA field password (login, daftar akun,
 // ganti password, reset password oleh admin). Pakai bareng CSS .pwd-wrap/.pwd-eye-btn di index.html.
 // pwdToggleHtml(inputId) ditaruh PERSIS setelah <input type=password id="inputId" ...>, dan
@@ -14303,7 +14321,14 @@ async function renderRaportCaberawit() {
   window.RC_onNilaiInput = (el) => {
     const mid = el.dataset.mid;
     const skala = el.dataset.skala;
-    const val = el.value === '' ? null : Number(el.value);
+    let val = el.value === '' ? null : Number(el.value);
+    // Kolom raport_nilai.nilai di DB bertipe integer 0–100. Kalau user mengetik desimal
+    // (85.5) atau angka di luar rentang, SATU baris saja bisa ditolak server → seluruh
+    // "Simpan" ikut gagal tanpa nilai tersimpan. Bulatkan & batasi di sini lebih awal.
+    if (val !== null && isFinite(val)) {
+      val = Math.min(100, Math.max(0, Math.round(val)));
+      if (String(val) !== el.value) el.value = String(val);
+    }
     nilaiMap[mid] = val;
     hasUnsaved = true;
     const pEl = document.getElementById('predikat-' + mid);
@@ -14312,9 +14337,10 @@ async function renderRaportCaberawit() {
   window.RC_onCatatanInput = (val) => { catatanText = val; hasUnsaved = true; };
 
   window.RC_simpan = async () => {
-    if (!selectedSantriId) return;
+    // Dulu `return` diam-diam kalau belum ada generus terpilih → tombol terasa "tidak bisa".
+    if (!selectedSantriId) { showToast('Belum ada generus yang dipilih — pilih kelas/generus dulu', true); return; }
     const btn = document.getElementById('rcSaveBtn');
-    btn.disabled = true; btn.textContent = 'Menyimpan...';
+    if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan...'; }
     try {
       const rows = materiList
         .filter(m => nilaiMap[m.id] !== null && nilaiMap[m.id] !== undefined && nilaiMap[m.id] !== '')
@@ -14337,35 +14363,46 @@ async function renderRaportCaberawit() {
 
       const idx = santriList.findIndex(s => s.id === selectedSantriId);
       if (idx < santriList.length - 1) {
-        await pindahSantri(santriList[idx+1].id);
         showToast('Tersimpan ✓ — lanjut ke generus berikutnya');
+        // Pindah generus cuma "bonus". Kalau langkah ini gagal (mis. jaringan putus),
+        // data SUDAH tersimpan — jangan sampai user melihat "Gagal" lalu mengira
+        // nilainya tidak masuk.
+        try { await pindahSantri(santriList[idx+1].id); } catch (ePindah) { console.error(ePindah); }
       } else {
         showToast('Nilai raport tersimpan ✓ (generus terakhir di kelas ini)');
       }
     } catch(e) { showToast('Gagal: ' + e.message, true); }
-    finally { btn.disabled = false; btn.textContent = '💾 Simpan Nilai'; }
+    finally { if (btn) { btn.disabled = false; btn.textContent = '💾 Simpan Nilai'; } }
   };
 
   window.RC_downloadPDF = async () => {
     const kls = kelasList.find(k => k.id === selectedKelasId);
     const santri = santriList.find(s => s.id === selectedSantriId);
     const klp = (App.cache.kelompok||[]).find(k => k.id === myKelompokId);
-    if (!santri || !materiList.length) { showToast('Data belum lengkap', true); return; }
+    if (!materiList.length) { showToast('Belum ada data materi raport untuk jenjang & semester ini', true); return; }
+    if (!santri) { showToast('Belum ada generus yang dipilih — pilih kelas/generus dulu', true); return; }
 
     showToast('Menyiapkan PDF...');
     if (!window.PDFLib) {
-      await new Promise((resolve, reject) => {
-        const s = document.createElement('script');
-        s.src = 'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js';
-        s.onload = resolve;
-        s.onerror = () => {
-          const s2 = document.createElement('script');
-          s2.src = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
-          s2.onload = resolve; s2.onerror = reject;
-          document.head.appendChild(s2);
-        };
-        document.head.appendChild(s);
-      });
+      // Gagal muat dari kedua CDN sebelumnya bikin promise reject tanpa pesan apa pun
+      // (tombol seolah "tidak bisa diklik"). Sekarang user dapat penjelasan.
+      try {
+        await new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = 'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js';
+          s.onload = resolve;
+          s.onerror = () => {
+            const s2 = document.createElement('script');
+            s2.src = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
+            s2.onload = resolve; s2.onerror = reject;
+            document.head.appendChild(s2);
+          };
+          document.head.appendChild(s);
+        });
+      } catch (eLoad) {
+        showToast('Gagal memuat pustaka PDF dari internet — cek koneksi, lalu coba lagi', true);
+        return;
+      }
     }
 
     try {
@@ -14389,9 +14426,13 @@ async function renderRaportCaberawit() {
       const addPage = () => { page = doc.addPage([PW, PH]); y = PH - MT; };
       addPage();
 
+      // SEMUA teks digambar lewat drawT() = pdfSafe() dulu, supaya emoji di catatan
+      // (mis. "🙏") tidak lagi menggagalkan pembuatan PDF.
+      const drawT = (text, opts) => page.drawText(pdfSafe(text), opts);
+
       const wrap = (text, maxW, size, font) => {
         const lines = [];
-        String(text||'').split('\n').forEach(para => {
+        String(pdfSafe(text)).split('\n').forEach(para => {
           const words = para.split(' ').filter(Boolean);
           let cur = '';
           if (!words.length) { lines.push(''); return; }
@@ -14409,20 +14450,20 @@ async function renderRaportCaberawit() {
       };
 
       // Header
-      page.drawText('RAPORT GENERUS SIDOARJO UTARA', { x: ML, y, font: fBold, size: 11, color: GREEN });
+      drawT('RAPORT GENERUS SIDOARJO UTARA', { x: ML, y, font: fBold, size: 11, color: GREEN });
       y -= 8;
       page.drawLine({ start:{x:ML,y}, end:{x:PW-MR,y}, thickness:1.2, color: GOLD });
       y -= 16;
 
       const infoRow = (label1, val1, label2, val2) => {
-        page.drawText(label1, { x: ML, y, font: fReg, size: 8.5, color: rgb(0.15,0.15,0.15) });
-        page.drawText(':', { x: ML+62, y, font: fReg, size: 8.5, color: rgb(0.15,0.15,0.15) });
-        page.drawText(String(val1||'-'), { x: ML+70, y, font: fBold, size: 8.5, color: GREEN });
+        drawT(label1, { x: ML, y, font: fReg, size: 8.5, color: rgb(0.15,0.15,0.15) });
+        drawT(':', { x: ML+62, y, font: fReg, size: 8.5, color: rgb(0.15,0.15,0.15) });
+        drawT(String(val1||'-'), { x: ML+70, y, font: fBold, size: 8.5, color: GREEN });
         if (label2) {
           const x2 = ML + 230;
-          page.drawText(label2, { x: x2, y, font: fReg, size: 8.5, color: rgb(0.15,0.15,0.15) });
-          page.drawText(':', { x: x2+42, y, font: fReg, size: 8.5, color: rgb(0.15,0.15,0.15) });
-          page.drawText(String(val2||'-'), { x: x2+48, y, font: fBold, size: 8.5, color: GREEN });
+          drawT(label2, { x: x2, y, font: fReg, size: 8.5, color: rgb(0.15,0.15,0.15) });
+          drawT(':', { x: x2+42, y, font: fReg, size: 8.5, color: rgb(0.15,0.15,0.15) });
+          drawT(String(val2||'-'), { x: x2+48, y, font: fBold, size: 8.5, color: GREEN });
         }
         y -= 13;
       };
@@ -14436,10 +14477,10 @@ async function renderRaportCaberawit() {
       const COL_TEKS = contentW - COL_NO - COL_NILAI - COL_PRED;
       const drawTableHeader = () => {
         page.drawRectangle({ x: ML, y: y-13, width: contentW, height: 15, color: GREEN });
-        page.drawText('No', { x: ML+3, y: y-10, font: fBold, size: 7.5, color: WHITE });
-        page.drawText('Materi Pembinaan', { x: ML+COL_NO+3, y: y-10, font: fBold, size: 7.5, color: WHITE });
-        page.drawText('Nilai', { x: ML+COL_NO+COL_TEKS+3, y: y-10, font: fBold, size: 7.5, color: WHITE });
-        page.drawText('Predikat', { x: ML+COL_NO+COL_TEKS+COL_NILAI+3, y: y-10, font: fBold, size: 7.5, color: WHITE });
+        drawT('No', { x: ML+3, y: y-10, font: fBold, size: 7.5, color: WHITE });
+        drawT('Materi Pembinaan', { x: ML+COL_NO+3, y: y-10, font: fBold, size: 7.5, color: WHITE });
+        drawT('Nilai', { x: ML+COL_NO+COL_TEKS+3, y: y-10, font: fBold, size: 7.5, color: WHITE });
+        drawT('Predikat', { x: ML+COL_NO+COL_TEKS+COL_NILAI+3, y: y-10, font: fBold, size: 7.5, color: WHITE });
         y -= 17;
       };
       drawTableHeader();
@@ -14468,12 +14509,12 @@ async function renderRaportCaberawit() {
 
         if (isNewSection) {
           page.drawRectangle({ x: ML, y: y-11, width: contentW, height: 13, color: LIGHT });
-          page.drawText(SECTION_LABEL[g.section]||g.section, { x: ML+3, y: y-9, font: fBold, size: 8, color: GREEN });
+          drawT(SECTION_LABEL[g.section]||g.section, { x: ML+3, y: y-9, font: fBold, size: 8, color: GREEN });
           y -= 15;
           lastSection = g.section;
         }
         if (g.subsection) {
-          page.drawText(g.subsection, { x: ML+2, y: y-8, font: fBold, size: 7.5, color: GREEN });
+          drawT(g.subsection, { x: ML+2, y: y-8, font: fBold, size: 7.5, color: GREEN });
           y -= 12;
         }
         g.items.forEach((m, i) => {
@@ -14483,10 +14524,10 @@ async function renderRaportCaberawit() {
           const rowH = Math.max(10, lines.length * 8.5);
           checkSpace(rowH + 2);
           lines.forEach((ln, li) => {
-            page.drawText(ln, { x: ML+COL_NO+2, y: y - (li*8.5) - 7, font: fReg, size: 7, color: rgb(0.1,0.1,0.1) });
+            drawT(ln, { x: ML+COL_NO+2, y: y - (li*8.5) - 7, font: fReg, size: 7, color: rgb(0.1,0.1,0.1) });
           });
-          page.drawText(nilai!=null ? String(nilai) : '-', { x: ML+COL_NO+COL_TEKS+8, y: y-7, font: fReg, size: 7.5, color: rgb(0.1,0.1,0.1) });
-          page.drawText(predikat||'-', { x: ML+COL_NO+COL_TEKS+COL_NILAI+8, y: y-7, font: fBold, size: 7.5, color: GOLD });
+          drawT(nilai!=null ? String(nilai) : '-', { x: ML+COL_NO+COL_TEKS+8, y: y-7, font: fReg, size: 7.5, color: rgb(0.1,0.1,0.1) });
+          drawT(predikat||'-', { x: ML+COL_NO+COL_TEKS+COL_NILAI+8, y: y-7, font: fBold, size: 7.5, color: GOLD });
           page.drawLine({ start:{x:ML,y:y-rowH-1}, end:{x:PW-MR,y:y-rowH-1}, thickness:0.4, color: rgb(0.85,0.85,0.85) });
           y -= rowH + 2;
         });
@@ -14495,35 +14536,35 @@ async function renderRaportCaberawit() {
       // Catatan D
       checkSpace(50);
       y -= 6;
-      page.drawText('D. Catatan Perkembangan Akhlaqul Karimah', { x: ML, y, font: fBold, size: 8.5, color: GREEN });
+      drawT('D. Catatan Perkembangan Akhlaqul Karimah', { x: ML, y, font: fBold, size: 8.5, color: GREEN });
       y -= 12;
       const catatanLines = wrap(catatanText || '-', contentW - 4, 8, fReg);
-      catatanLines.slice(0, 4).forEach(ln => { page.drawText(ln, { x: ML, y, font: fReg, size: 8, color: rgb(0.1,0.1,0.1) }); y -= 11; });
+      catatanLines.slice(0, 4).forEach(ln => { drawT(ln, { x: ML, y, font: fReg, size: 8, color: rgb(0.1,0.1,0.1) }); y -= 11; });
 
       // Tanda tangan
       checkSpace(90);
       y -= 10;
       const today = new Date();
-      page.drawText(`Sidoarjo, ${today.getDate()} - ${today.getMonth()+1} - ${today.getFullYear()}`, { x: PW-MR-140, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
+      drawT(`Sidoarjo, ${today.getDate()} - ${today.getMonth()+1} - ${today.getFullYear()}`, { x: PW-MR-140, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
       y -= 30;
       const sigColW = contentW / 3;
       ['PJP Kelompok','Wali KBM','Guru Kelas'].forEach((lbl, i) => {
-        page.drawText(lbl, { x: ML + i*sigColW, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
+        drawT(lbl, { x: ML + i*sigColW, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
       });
       y -= 35;
       ['.......................','.......................','.......................'].forEach((lbl, i) => {
-        page.drawText(lbl, { x: ML + i*sigColW, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
+        drawT(lbl, { x: ML + i*sigColW, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
       });
       y -= 18;
-      page.drawText('Mengetahui, Orang Tua/Wali', { x: ML + sigColW, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
+      drawT('Mengetahui, Orang Tua/Wali', { x: ML + sigColW, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
       y -= 30;
-      page.drawText('.......................', { x: ML + sigColW, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
+      drawT('.......................', { x: ML + sigColW, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
 
       // Legenda (halaman baru, ringkas)
       addPage();
-      page.drawText('Keterangan Penilaian', { x: ML, y, font: fBold, size: 10, color: GREEN });
+      drawT('Keterangan Penilaian', { x: ML, y, font: fBold, size: 10, color: GREEN });
       y -= 16;
-      page.drawText('Untuk Alim Faqih:', { x: ML, y, font: fBold, size: 8, color: GREEN });
+      drawT('Untuk Alim Faqih:', { x: ML, y, font: fBold, size: 8, color: GREEN });
       y -= 11;
       const legendAF = [
         ['A+','>96','Mampu Membaca/Menulis/Menghafal dengan benar tanpa dibantu'],
@@ -14534,15 +14575,15 @@ async function renderRaportCaberawit() {
         ['C','70-75','Perlu bimbingan & pendampingan'],
       ];
       legendAF.forEach(([kode, rentang, ket]) => {
-        page.drawText(kode, { x: ML, y, font: fBold, size: 7.5, color: GOLD });
-        page.drawText(rentang, { x: ML+22, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
+        drawT(kode, { x: ML, y, font: fBold, size: 7.5, color: GOLD });
+        drawT(rentang, { x: ML+22, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
         wrap(ket, contentW-95, 7, fReg).forEach((ln,li) => {
-          page.drawText(ln, { x: ML+70, y: y-(li*9), font: fReg, size: 7, color: rgb(0.3,0.3,0.3) });
+          drawT(ln, { x: ML+70, y: y-(li*9), font: fReg, size: 7, color: rgb(0.3,0.3,0.3) });
         });
         y -= 9 * Math.max(1, wrap(ket, contentW-95, 7, fReg).length) + 2;
       });
       y -= 8;
-      page.drawText('Untuk Akhlaqul Karimah & Kemandirian:', { x: ML, y, font: fBold, size: 8, color: GREEN });
+      drawT('Untuk Akhlaqul Karimah & Kemandirian:', { x: ML, y, font: fBold, size: 8, color: GREEN });
       y -= 11;
       const legendAK = [
         ['A+','>96','Selalu melakukan dengan baik tanpa diingatkan'],
@@ -14553,10 +14594,10 @@ async function renderRaportCaberawit() {
         ['D','60-69','Belum mau melakukan, perlu bimbingan khusus'],
       ];
       legendAK.forEach(([kode, rentang, ket]) => {
-        page.drawText(kode, { x: ML, y, font: fBold, size: 7.5, color: GOLD });
-        page.drawText(rentang, { x: ML+22, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
+        drawT(kode, { x: ML, y, font: fBold, size: 7.5, color: GOLD });
+        drawT(rentang, { x: ML+22, y, font: fReg, size: 7.5, color: rgb(0.2,0.2,0.2) });
         wrap(ket, contentW-95, 7, fReg).forEach((ln,li) => {
-          page.drawText(ln, { x: ML+70, y: y-(li*9), font: fReg, size: 7, color: rgb(0.3,0.3,0.3) });
+          drawT(ln, { x: ML+70, y: y-(li*9), font: fReg, size: 7, color: rgb(0.3,0.3,0.3) });
         });
         y -= 9 * Math.max(1, wrap(ket, contentW-95, 7, fReg).length) + 2;
       });
