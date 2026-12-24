@@ -42,13 +42,15 @@ const JENJANG_ORDER = ['PAUD TK','SD 1','SD 2','SD 3','SD 4','SD 5','SD 6',
   'SMP 1','SMP 2','SMP 3','SMA 1','SMA 2','SMA 3','PRA 1','PRA 2','PRA 3','PRA 4'];
 
 /* ── Jenjang kurikulum yang WAJAR untuk tiap kelas usia ────────────────────────
-   Materi di Absensi & Jurnal diambil dari `materi` berdasarkan kelas.jenjang,
-   sedangkan menu Kurikulum dikelompokkan per jenjang. Kalau jenjang kelas nyasar
-   ke kelompok usia lain, kedua menu menampilkan bab/topik yang beda — kasus nyata:
-   kelas "PRA REMAJA B" (Medaeng 2) jenjangnya "SMA 2", jadi daftar materi
-   Desember di Absensi & Jurnal berisi materi Remaja (juz 13 & 14) sementara di
-   Kurikulum Pra Remaja (SMP 2) juz 23. Form Tambah/Edit Kelas membatasi pilihan
-   jenjang supaya ini tidak terulang. */
+   Desainnya: nama kelas cuma label bebas per kelompok, yang menentukan isi materi
+   adalah `kelas.jenjang` — dipilih kelompok saat membuat kelas sesuai target yang
+   sedang berjalan di kelompoknya. Materi di Absensi & Jurnal diambil dari `materi`
+   berdasarkan kelas.jenjang, sedangkan menu Kurikulum dikelompokkan per jenjang.
+
+   Peta di bawah hanya PENANDA KEWAJARAN (bukan pembatasan): kalau jenjang kelas di
+   luar kelas usianya (kasus nyata: "PRA REMAJA B" Medaeng 2 jenjangnya "SMA 2"),
+   form Tambah/Edit Kelas meminta konfirmasi dan halaman Absensi & Jurnal menampilkan
+   banner peringatan — pilihan tetap boleh disimpan. */
 const JENJANG_PER_TIPE_KELAS = {
   'PAUD':       ['PAUD TK'],
   'CABERAWIT':  ['PAUD TK','SD 1','SD 2','SD 3','SD 4','SD 5','SD 6'],
@@ -64,9 +66,9 @@ function tipeKelasUsia(namaKelas) {
   if (nm.startsWith('REMAJA')) return 'REMAJA';
   if (nm.startsWith('CABERAWIT')) return 'CABERAWIT';
   if (nm.startsWith('PAUD')) return 'PAUD';
-  return null; // nama lain (mis. kelas gabungan "MANDIRI") → tidak dibatasi
+  return null; // nama lain (mis. kelas gabungan "MANDIRI") → tanpa penanda kewajaran
 }
-// Daftar jenjang yang boleh untuk kelas ini; null = bebas (nama kelas tak dikenali).
+// Daftar jenjang yang WAJAR untuk kelas ini; null = nama kelas tak dikenali (bebas).
 function jenjangWajarUntukKelas(namaKelas) {
   const tipe = tipeKelasUsia(namaKelas);
   return tipe ? (JENJANG_PER_TIPE_KELAS[tipe] || null) : null;
@@ -5963,10 +5965,11 @@ async function renderKelolaKelas() {
   window.STR_editKelas = () => {
     const kls = kelasOptions.find(k => k.id === selectedKelasId);
     if (!kls) return;
-    // Pilihan jenjang dibatasi sesuai kelas usia; kalau jenjang kelas ini nyasar
-    // (mis. PRA REMAJA B jenjangnya SMA 2) nilainya tetap ditampilkan + diberi tanda
-    // peringatan supaya bisa langsung diperbaiki di sini.
-    const pilihanJenjang = jenjangWajarUntukKelas(kls.nama_kelas) || JENJANG_ORDER;
+    // Semua jenjang bisa dipilih (tiap kelompok bebas menentukan target yang sedang
+    // berjalan). Kalau jenjang kelas ini di luar kelas usianya (mis. PRA REMAJA B
+    // jenjangnya SMA 2) pilihannya tetap ditandai + diberi banner peringatan.
+    const pilihanJenjang = JENJANG_ORDER;
+    const jenjangWajarKls = jenjangWajarUntukKelas(kls.nama_kelas) || [];
     const jenjangNyasar = !jenjangSesuaiKelas(kls.nama_kelas, kls.jenjang);
     let el = document.getElementById('editKelasModal');
     if (!el) { el = document.createElement('div'); el.id = 'editKelasModal'; el.className = 'modal-overlay'; document.body.appendChild(el); }
@@ -5974,8 +5977,9 @@ async function renderKelolaKelas() {
       <div class="modal-head"><h3 class="modal-title">Edit Kelas — ${escHtml(kls.nama_kelas||'')}</h3><button class="modal-close" onclick="closeModal('editKelasModal')">✕</button></div>
       <div class="modal-body">
         ${jenjangNyasar ? `<div style="padding:10px 12px; background:#fff3d6; border-radius:var(--radius-sm); font-size:12.5px; color:#8a6a24; line-height:1.5; margin-bottom:12px;">
-          ⚠️ <b>Jenjang kurikulum kelas ini (${escHtml(kls.jenjang||'')}) tidak sesuai dengan kelas usianya (${escHtml(kls.nama_kelas||'')}).</b><br>
-          Akibatnya daftar materi di Absensi &amp; Jurnal memakai kurikulum ${escHtml(kls.jenjang||'')} sehingga beda dengan menu Kurikulum. Pilih jenjang yang benar: <b>${escHtml(pilihanJenjang.join(' / '))}</b>.
+          ⚠️ <b>Jenjang kurikulum kelas ini (${escHtml(kls.jenjang||'')}) di luar kelas usianya (${escHtml(kls.nama_kelas||'')}).</b><br>
+          Absensi &amp; Jurnal memakai kurikulum <b>${escHtml(kls.jenjang||'')}</b> untuk kelas ini${jenjangWajarKls.length ? `; jenjang yang umum untuk kelas usia ini: <b>${escHtml(jenjangWajarKls.join(' / '))}</b>` : ''}.
+          Kalau memang itu target yang sedang berjalan di kelompok ini, biarkan saja.
         </div>` : ''}
         <div class="form-group"><label>Nama Kelas</label>
           <div style="font-size:16px; font-weight:800; color:var(--green); padding:6px 0;">${escHtml(kls.nama_kelas||'')}</div>
@@ -5984,10 +5988,9 @@ async function renderKelolaKelas() {
         <div class="form-row">
           <div class="form-group"><label>Jenjang Kurikulum</label>
             <select id="editKlsJenjang">
-              ${jenjangNyasar ? `<option value="${escHtml(kls.jenjang||'')}" selected>${escHtml(kls.jenjang||'')} ⚠ tidak sesuai</option>` : ''}
-              ${pilihanJenjang.map(j => `<option value="${escHtml(j)}" ${j===kls.jenjang?'selected':''}>${escHtml(j)}</option>`).join('')}
+              ${pilihanJenjang.map(j => `<option value="${escHtml(j)}" ${j===kls.jenjang?'selected':''}>${escHtml(j)}${jenjangNyasar && j===kls.jenjang ? ' ⚠ di luar kelas usia' : ''}</option>`).join('')}
             </select>
-            <div style="font-size:11px; color:var(--ink-soft); margin-top:4px;">Dibatasi sesuai kelas usia.</div>
+            <div style="font-size:11px; color:var(--ink-soft); margin-top:4px;">Semua jenjang bisa dipilih; kalau di luar kelas usia akan muncul konfirmasi.</div>
           </div>
           <div class="form-group"><label>Semester</label>
             <select id="editKlsSem">
@@ -6007,7 +6010,7 @@ async function renderKelolaKelas() {
       const semester = parseInt(document.getElementById('editKlsSem').value);
       if (!jenjangSesuaiKelas(kls.nama_kelas, jenjang)) {
         const wajar = jenjangWajarUntukKelas(kls.nama_kelas) || [];
-        if (!confirm(`Jenjang "${jenjang}" tidak sesuai untuk kelas "${kls.nama_kelas}".\n\nMateri di Absensi & Jurnal akan memakai kurikulum ${jenjang}, jadi bisa beda dengan menu Kurikulum.\nJenjang yang sesuai: ${wajar.join(' / ')}.\n\nTetap simpan?`)) return;
+        if (!confirm(`Jenjang "${jenjang}" di luar kelas usia "${kls.nama_kelas}".\n\nTarget materi kelas ini akan mengikuti kurikulum ${jenjang} (Absensi & Jurnal memakai jenjang itu).\nJenjang yang umum untuk kelas usia ini: ${wajar.join(' / ')}.\n\nTetap simpan?`)) return;
       }
       try {
         await SB.kelas.update(kls.id, { jenjang, semester });
@@ -6714,9 +6717,9 @@ async function renderAbsensi() {
       ${jenjangNyasar ? `
       <div class="card" style="margin-bottom:14px; border:1.5px solid #e6a817; background:#fff8ea;">
         <div style="font-size:12.5px; color:#8a6a24; line-height:1.55;">
-          ⚠️ <b>Jenjang kurikulum kelas ini (${escHtml(selectedKelas.jenjang)}) tidak sesuai dengan kelas usianya (${escHtml(selectedKelas.nama_kelas||'')}).</b><br>
-          Daftar "Materi yang Disampaikan" di bawah mengikuti jenjang <b>${escHtml(selectedKelas.jenjang)}</b>, jadi bisa beda dengan materi kelas ${escHtml(selectedKelas.nama_kelas||'')} di menu Kurikulum.
-          Perbaiki lewat menu <b>Kelola Kelas Generus → pilih kelas → ✏️ Edit Kelas</b>${jenjangWajarKls.length ? `, pilih jenjang <b>${escHtml(jenjangWajarKls.join(' / '))}</b>` : ''}.
+          ⚠️ <b>Jenjang kurikulum kelas ini (${escHtml(selectedKelas.jenjang)}) di luar kelas usianya (${escHtml(selectedKelas.nama_kelas||'')}).</b><br>
+          Daftar "Materi yang Disampaikan" di bawah mengikuti jenjang <b>${escHtml(selectedKelas.jenjang)}</b>${jenjangWajarKls.length ? `, sedangkan jenjang yang umum untuk kelas usia ini: <b>${escHtml(jenjangWajarKls.join(' / '))}</b>` : ''}.
+          Kalau memang itu target yang sedang berjalan di kelompok ini, abaikan pesan ini; kalau bukan, ubah lewat <b>Kelola Kelas Generus → pilih kelas → ✏️ Edit Kelas</b>.
         </div>
       </div>` : ''}
 
@@ -22137,7 +22140,7 @@ function openAddKelasModal(kelompokId, onSaved) {
           <select id="kelasJenjang">
             ${JENJANG_ORDER.map(j => `<option>${j}</option>`).join('')}
           </select>
-          <div style="font-size:11px; color:var(--ink-soft); margin-top:4px;">Dibatasi sesuai kelas usia (mis. Pra Remaja = SMP 1–3) supaya materi di Absensi &amp; Jurnal tidak beda dengan menu Kurikulum.</div>
+          <div style="font-size:11px; color:var(--ink-soft); margin-top:4px;">Pilih sesuai target materi yang sedang berjalan di kelompok. Default mengikuti kelas usia (mis. Pra Remaja = SMP 1–3); kalau memilih di luar itu akan muncul konfirmasi saat menyimpan.</div>
         </div>
         <div class="form-group">
           <label>Semester</label>
@@ -22159,13 +22162,12 @@ function openAddKelasModal(kelompokId, onSaved) {
     const tipe = document.getElementById('kelasTipe').value;
     const suffix = await getNextSuffix(tipe);
     document.getElementById('kelasPreview').textContent = tipe + ' ' + suffix;
-    // Pilihan jenjang dibatasi sesuai kelas usia (Pra Remaja → SMP 1–3, dst) lalu
-    // diisi default-nya. Mencegah jenjang nyasar ke kelompok usia lain.
+    // Tiap kelompok bebas menentukan jenjang kurikulum yang sedang berjalan di
+    // kelompoknya, jadi SEMUA jenjang ditampilkan. Default-nya jenjang yang wajar
+    // untuk kelas usia ini; kalau memilih di luar itu, saat Simpan muncul konfirmasi.
     const jenjangSel = document.getElementById('kelasJenjang');
-    const pilihan = jenjangWajarUntukKelas(tipe) || JENJANG_ORDER;
-    jenjangSel.innerHTML = pilihan.map(j => `<option>${j}</option>`).join('');
-    const jenjangDefault = TIPE_JENJANG[tipe] || pilihan[0];
-    jenjangSel.value = pilihan.includes(jenjangDefault) ? jenjangDefault : pilihan[0];
+    jenjangSel.innerHTML = JENJANG_ORDER.map(j => `<option>${j}</option>`).join('');
+    jenjangSel.value = TIPE_JENJANG[tipe] || JENJANG_ORDER[0];
   };
 
   // Initial preview
@@ -22178,8 +22180,8 @@ function openAddKelasModal(kelompokId, onSaved) {
     const jenjang = document.getElementById('kelasJenjang').value;
     const semester = parseInt(document.getElementById('kelasSem').value);
     if (!jenjangSesuaiKelas(nama_kelas, jenjang)) {
-      showToast(`Jenjang ${jenjang} tidak sesuai untuk kelas ${nama_kelas}`, true);
-      return;
+      const wajar = jenjangWajarUntukKelas(nama_kelas) || [];
+      if (!confirm(`Jenjang "${jenjang}" di luar kelas usia "${nama_kelas}".\n\nTarget materi kelas ini akan mengikuti kurikulum ${jenjang} (Absensi & Jurnal memakai jenjang itu).\nJenjang yang umum untuk kelas usia ini: ${wajar.join(' / ')}.\n\nTetap simpan?`)) return;
     }
     const btn = document.getElementById('kelasSaveBtn');
     btn.disabled = true; btn.textContent = 'Menyimpan...';
@@ -22217,7 +22219,7 @@ function openAddKelasGabunganModal(desaId, desaNama, onSaved) {
         <div class="form-group">
           <label>Jenjang Kurikulum</label>
           <select id="kelasGabJenjang">${JENJANG_ORDER.map(j => `<option>${j}</option>`).join('')}</select>
-          <div style="font-size:11px; color:var(--ink-soft); margin-top:4px;">Pilihan jenjang menyesuaikan nama kelas (mis. PRA REMAJA → SMP 1–3).</div>
+          <div style="font-size:11px; color:var(--ink-soft); margin-top:4px;">Pilih sesuai target materi yang sedang berjalan. Default mengikuti nama kelas (mis. PRA REMAJA → SMP 1–3); kalau di luar itu akan muncul konfirmasi saat menyimpan.</div>
         </div>
         <div class="form-group">
           <label>Semester</label>
@@ -22234,16 +22236,19 @@ function openAddKelasGabunganModal(desaId, desaNama, onSaved) {
     </div>
   </div>`;
 
-  // Pilihan jenjang ikut nama kelas yang diketik (kelas gabungan namanya bebas,
-  // mis. "MANDIRI" → tetap semua jenjang; "PRA REMAJA A" → SMP 1–3 saja).
+  // Nama kelas gabungan bebas; semua jenjang tetap bisa dipilih (tiap kelompok
+  // menentukan sendiri target yang sedang berjalan). Kalau di luar kelas usia,
+  // saat Simpan muncul konfirmasi.
   window.KLS_gabUpdateJenjang = () => {
     const nama = document.getElementById('kelasGabNama').value.trim();
     const sel = document.getElementById('kelasGabJenjang');
     if (!sel) return;
-    const pilihan = jenjangWajarUntukKelas(nama) || JENJANG_ORDER;
     const sebelumnya = sel.value;
-    sel.innerHTML = pilihan.map(j => `<option>${j}</option>`).join('');
-    sel.value = pilihan.includes(sebelumnya) ? sebelumnya : pilihan[0];
+    sel.innerHTML = JENJANG_ORDER.map(j => `<option>${j}</option>`).join('');
+    const wajar = jenjangWajarUntukKelas(nama);
+    sel.value = JENJANG_ORDER.includes(sebelumnya)
+      ? sebelumnya
+      : ((wajar && wajar.length ? wajar[0] : JENJANG_ORDER[0]));
   };
 
   document.getElementById('kelasGabSaveBtn').onclick = async () => {
@@ -22252,8 +22257,8 @@ function openAddKelasGabunganModal(desaId, desaNama, onSaved) {
     const semester = parseInt(document.getElementById('kelasGabSem').value);
     if (!nama_kelas) { showToast('Nama kelas wajib diisi', true); return; }
     if (!jenjangSesuaiKelas(nama_kelas, jenjang)) {
-      showToast(`Jenjang ${jenjang} tidak sesuai untuk kelas ${nama_kelas}`, true);
-      return;
+      const wajar = jenjangWajarUntukKelas(nama_kelas) || [];
+      if (!confirm(`Jenjang "${jenjang}" di luar kelas usia "${nama_kelas}".\n\nTarget materi kelas ini akan mengikuti kurikulum ${jenjang} (Absensi & Jurnal memakai jenjang itu).\nJenjang yang umum untuk kelas usia ini: ${wajar.join(' / ')}.\n\nTetap simpan?`)) return;
     }
     const btn = document.getElementById('kelasGabSaveBtn');
     btn.disabled = true; btn.textContent = 'Menyimpan...';
