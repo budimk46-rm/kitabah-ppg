@@ -783,6 +783,14 @@ const sbMusyawarah = {
 const sbMusPeserta = {
   getByKelompok: (kid) =>
     sbFetch(`musyawarah_peserta?kelompok_id=eq.${kid}&aktif=eq.true&order=urutan,nama&select=*`).then(mapJabatanTampil),
+  // Ambil pengurus untuk BANYAK kelompok sekaligus (1 request) — dipakai halaman Data BK
+  // untuk tombol WhatsApp pengurus BK tiap kelompok. Kolom sengaja dipilih seperlunya
+  // (bukan select=*) supaya egress tetap kecil.
+  getByKelompokIds: (kelompokIds) => {
+    const ids = [...new Set(kelompokIds)].filter(Boolean);
+    if (!ids.length) return Promise.resolve([]);
+    return sbFetch(`musyawarah_peserta?kelompok_id=in.(${ids.join(',')})&aktif=eq.true&order=urutan,nama&select=id,kelompok_id,nama,jabatan,no_hp,wa_link,urutan`).then(mapJabatanTampil);
+  },
   getByDesa: (desaId) =>
     sbFetch(`musyawarah_peserta?desa_id=eq.${encodeURIComponent(desaId)}&aktif=eq.true&order=urutan,nama&select=*`).then(mapJabatanTampil),
   getByDaerah: () =>

@@ -600,11 +600,17 @@ function toTitleCase(str) {
   if (!str) return '';
   return str.trim().toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
 }
-// Tombol bulat WhatsApp — dipakai di Data Pengurus, Kelola Pengguna, dst. Butuh objek dengan .no_hp atau .wa_link
-function waBtn(p) {
+// Logo WhatsApp (SVG) — dipakai tombol bulat WA aktif (waBtn) dan versi redup
+// (pengurus sudah ada tapi nomor WA belum diisi).
+const WA_ICON_SVG = '<svg viewBox="0 0 24 24" fill="#fff" width="14" height="14"><path d="M17.5 14.4l-2-1c-.3-.1-.5-.1-.7.1l-.9 1.1c-.2.2-.4.2-.6.1-1.2-.6-2.2-1.3-3-2.3-.8-.9-1.3-2-1.5-3.1 0-.3 0-.5.2-.6l.7-.8c.2-.2.2-.4.1-.7l-1-2.3c-.1-.3-.3-.5-.6-.5h-.8c-.3 0-.7.1-.9.4-.8.8-1.2 1.8-1.1 2.9.2 2 1.2 3.9 2.7 5.4 1.5 1.5 3.4 2.5 5.4 2.7 1.1.1 2.1-.3 2.9-1.1.3-.3.4-.6.4-.9v-.8c0-.3-.2-.5-.3-.5z"/><path d="M12 2C6.5 2 2 6.5 2 12c0 1.8.5 3.5 1.3 5L2 22l5.2-1.3c1.5.8 3.1 1.3 4.8 1.3 5.5 0 10-4.5 10-10S17.5 2 12 2zm0 18c-1.6 0-3.1-.4-4.4-1.2l-.3-.2-3.1.8.8-3-.2-.3C4 14.8 3.5 13.4 3.5 12 3.5 7.3 7.3 3.5 12 3.5S20.5 7.3 20.5 12 16.7 20 12 20z"/></svg>';
+
+// Tombol bulat WhatsApp — dipakai di Data Pengurus, Kelola Pengguna, Data BK, dst.
+// Butuh objek dengan .no_hp atau .wa_link. `title` opsional: penjelasan nomor siapa
+// yang dihubungi (default "WhatsApp").
+function waBtn(p, title) {
   const waLink = p.wa_link || (p.no_hp ? 'https://wa.me/62'+p.no_hp.replace(/^0/,'').replace(/[^0-9]/g,'') : '');
-  return waLink ? `<a href="${escHtml(waLink)}" target="_blank" style="display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; background:#25d366; border-radius:50%; flex-shrink:0;" title="WhatsApp">
-    <svg viewBox="0 0 24 24" fill="#fff" width="14" height="14"><path d="M17.5 14.4l-2-1c-.3-.1-.5-.1-.7.1l-.9 1.1c-.2.2-.4.2-.6.1-1.2-.6-2.2-1.3-3-2.3-.8-.9-1.3-2-1.5-3.1 0-.3 0-.5.2-.6l.7-.8c.2-.2.2-.4.1-.7l-1-2.3c-.1-.3-.3-.5-.6-.5h-.8c-.3 0-.7.1-.9.4-.8.8-1.2 1.8-1.1 2.9.2 2 1.2 3.9 2.7 5.4 1.5 1.5 3.4 2.5 5.4 2.7 1.1.1 2.1-.3 2.9-1.1.3-.3.4-.6.4-.9v-.8c0-.3-.2-.5-.3-.5z"/><path d="M12 2C6.5 2 2 6.5 2 12c0 1.8.5 3.5 1.3 5L2 22l5.2-1.3c1.5.8 3.1 1.3 4.8 1.3 5.5 0 10-4.5 10-10S17.5 2 12 2zm0 18c-1.6 0-3.1-.4-4.4-1.2l-.3-.2-3.1.8.8-3-.2-.3C4 14.8 3.5 13.4 3.5 12 3.5 7.3 7.3 3.5 12 3.5S20.5 7.3 20.5 12 16.7 20 12 20z"/></svg>
+  return waLink ? `<a href="${escHtml(waLink)}" target="_blank" rel="noopener" style="display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; background:#25d366; border-radius:50%; flex-shrink:0;" title="${escHtml(title || 'WhatsApp')}">
+    ${WA_ICON_SVG}
   </a>` : '';
 }
 function fmtDate(d) {
@@ -7777,6 +7783,22 @@ async function renderDataBK() {
 
   main.innerHTML = '<div style="padding:40px; text-align:center;"><div class="spinner dark"></div></div>';
 
+  // ── Kontak pengurus BK tiap kelompok ──────────────────────────────────────
+  // Nomor WA tombol diambil dari Data Pengurus (musyawarah_peserta) dengan dapukan
+  // BK kelompok — satu request untuk semua kelompok dalam cakupan user. Dapukan
+  // dicocokkan longgar supaya data lama (mis. "BK", "Bidang BK") tetap terbaca.
+  // Gagal / belum ada data → tombol WA tidak muncul, halaman tetap jalan.
+  const bkPengurusByKlp = {}; // klpId → [{ nama, jabatan, no_hp, wa_link }]
+  const isDapukanBK = (jabatan) => /\bBK\b/i.test(jabatan || '') || /bimbingan konseling/i.test(jabatan || '');
+  try {
+    const pengurusBK = await SB.musPeserta.getByKelompokIds(kelompokList.map(k => k.id)) || [];
+    pengurusBK.filter(p => isDapukanBK(p.jabatan)).forEach(p => {
+      (bkPengurusByKlp[p.kelompok_id] ||= []).push(p);
+    });
+  } catch (e) {
+    console.warn('Pengurus BK tidak bisa dibaca:', e.message);
+  }
+
   const nowMonth = currentMonthName();
   let selectedBulan = nowMonth;
   // Status panel "Detail Nama" PER KELOMPOK (klpId → true/false).
@@ -7987,13 +8009,43 @@ async function renderDataBK() {
     }).join('');
   }
 
+  // ── Tombol WhatsApp pengurus BK satu kelompok ─────────────────────────────
+  // Nomor diambil dari Data Pengurus (lihat bkPengurusByKlp di atas):
+  //   • pengurus ada + nomor WA terisi → tombol bulat hijau (nama jadi tooltip)
+  //   • pengurus ada tapi nomor belum diisi → ikon WA abu-abu, tidak bisa diklik
+  //   • belum ada pengurus BK → tanda "—"
+  function bkWaSiap(klpId) {
+    return (bkPengurusByKlp[klpId] || []).filter(p => p.wa_link || p.no_hp);
+  }
+  function bkWaHtml(klpId) {
+    const list = bkPengurusByKlp[klpId] || [];
+    if (!list.length) {
+      return `<span title="Belum ada data pengurus BK di Data Pengurus" style="color:var(--ink-soft); font-size:11.5px;">—</span>`;
+    }
+    const siap = bkWaSiap(klpId);
+    if (!siap.length) {
+      const namaSemua = list.map(p => p.nama || 'Pengurus BK').join(', ');
+      return `<span title="${escHtml(namaSemua)} — nomor WA belum diisi di Data Pengurus"
+        style="display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; background:#c9cdc7; border-radius:50%; flex-shrink:0;">${WA_ICON_SVG}</span>`;
+    }
+    return siap.map(p => waBtn(p, `WhatsApp ${p.nama || 'Pengurus BK'} — ${p.jabatan || 'BK Kelompok'}`)).join(' ');
+  }
+  // Nama pengurus BK yang nomornya bisa dihubungi (ditampilkan di samping tombol WA).
+  function bkNamaHtml(klpId) {
+    const siap = bkWaSiap(klpId);
+    if (!siap.length) return '';
+    return `<span style="font-size:11px; color:var(--ink-soft); font-weight:600; line-height:1.3; text-align:left;">${escHtml(siap.map(p => p.nama || '-').join(', '))}</span>`;
+  }
+
   // Info ringkas satu kelompok untuk header panel detail.
   function detailInfoKlpHtml(klpId) {
     const list = bkData[klpId] || [];
     const jmlKelas = new Set(list.map(d => d.kelasNama || 'Belum Masuk Kelas')).size;
     const belumOrtu = list.filter(d => !((d.santri && d.santri.nama_ortu) || '').trim()).length;
+    const waSiap = bkWaSiap(klpId).length;
     return `${list.length} generus BK · ${jmlKelas} kelas`
-      + (belumOrtu ? ` · <span style="color:var(--rose);">⚠ ${belumOrtu} belum ada data ortu</span>` : '');
+      + (belumOrtu ? ` · <span style="color:var(--rose);">⚠ ${belumOrtu} belum ada data ortu</span>` : '')
+      + (waSiap ? ` · <span style="display:inline-flex; align-items:center; gap:5px; vertical-align:middle;">WA BK ${bkWaHtml(klpId)}</span>` : '');
   }
 
   // Label tombol "Detail" pada tiap baris kelompok (desa/daerah/admin).
@@ -8370,6 +8422,11 @@ async function renderDataBK() {
         👁️ Mau lihat nama generus BK per kelas? Klik tombol <b>Detail</b> di baris kelompok yang dituju. Rinciannya hanya dibuka untuk kelompok itu — tidak semua kelompok sekaligus, jadi halaman tetap ringkas.
       </div>`);
     }
+    // Sumber nomor tombol WA BK: Data Pengurus (dapukan BK kelompok).
+    catatanItems.push(`<div style="background:var(--cream-2); border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:12px; color:var(--ink-soft); line-height:1.6;">
+      📱 Tombol <b>WA BK</b> ${isKelompok ? 'di atas' : 'di kolom "WA BK" tiap kelompok'} menghubungi <b>pengurus BK kelompok itu</b> — nomornya diambil otomatis dari menu
+      <b>Data Pengurus</b> (dapukan <b>BK Kelompok</b>, kolom No. HP). Ikon WA abu-abu = pengurus sudah ada tapi nomor WA belum diisi; tanda "—" = belum ada pengurus BK di Data Pengurus.
+    </div>`);
     if (catatanTersedia) {
       catatanItems.push(`<div style="background:var(--cream-2); border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:12px; color:var(--ink-soft); line-height:1.6;">
         💬 <b>Catatan BK</b> = penjelasan kenapa kehadiran generus di bawah 50%: <b>penyebab</b>, <b>solusi</b>, dan <b>PIC</b> pengerjanya. Diisi user level kelompok.
@@ -8468,17 +8525,20 @@ async function renderDataBK() {
             <td style="padding:6px 8px; text-align:center; font-size:12px; color:#1a6b3a; font-weight:700;">${kL||'—'}</td>
             <td style="padding:6px 8px; text-align:center; font-size:12px; color:#a6483b; font-weight:700;">${kP||'—'}</td>
             <td style="padding:6px 8px; text-align:center;">
+              <div style="display:inline-flex; align-items:center; gap:6px;">${bkWaHtml(k.id)}${bkNamaHtml(k.id)}</div>
+            </td>
+            <td style="padding:6px 8px; text-align:center;">
               ${kb.length
                 ? `<button class="btn btn-danger btn-sm" style="padding:3px 8px; font-size:11px; line-height:1.4; white-space:nowrap;" onclick="BK_toggleDetailKlp('${k.id}', this)">${labelDetailKlpBtn(k.id)}</button>`
                 : '<span style="color:var(--ink-soft); font-size:12px;">—</span>'}
             </td>
           </tr>
           ${kb.length ? `<tr id="bkDetKlp_${k.id}" style="display:${detailTerbukaKlp[k.id] ? 'table-row' : 'none'};">
-            <td colspan="6" style="padding:0; background:var(--cream-2); border-bottom:1px solid var(--line);">
+            <td colspan="7" style="padding:0; background:var(--cream-2); border-bottom:1px solid var(--line);">
               <div style="padding:10px 16px;">${detailTerbukaKlp[k.id] ? detailKelompokHtml(k.id) : ''}</div>
             </td>
           </tr>` : ''}
-          ${detail.length ? `<tr id="${detailId}" style="display:none;"><td colspan="6" style="padding:0; background:var(--cream-2);">
+          ${detail.length ? `<tr id="${detailId}" style="display:none;"><td colspan="7" style="padding:0; background:var(--cream-2);">
             <div style="padding:8px 16px;">
               ${detail.map(d => `<div style="display:flex; justify-content:space-between; font-size:11.5px; padding:3px 0; color:var(--ink-soft);">
                 <span>${escHtml(d.namaKelas)}</span><span style="font-weight:700;">${d.count}x</span>
@@ -8492,13 +8552,14 @@ async function renderDataBK() {
             <div style="font-weight:800; font-size:14px; color:#fff;">🏘️ ${escHtml(desaNama)}</div>
             <div style="font-size:12px; color:rgba(255,255,255,.8);">${desaBK.length} generus (${desaL}L · ${desaP}P)</div>
           </div>
-          <div class="table-wrap"><table style="width:100%; border-collapse:collapse; min-width:560px;">
+          <div class="table-wrap"><table style="width:100%; border-collapse:collapse; min-width:660px;">
             <thead><tr style="background:var(--rose);">
               <th style="padding:6px 10px; text-align:left; font-size:11px; color:#fff;">Kelompok</th>
               <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff;">Pertemuan KBM</th>
               <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff;">BK</th>
               <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff;">L</th>
               <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff;">P</th>
+              <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff; width:96px;">WA BK</th>
               <th style="padding:6px 8px; text-align:center; font-size:11px; color:#fff; width:78px;">Detail</th>
             </tr></thead>
             <tbody>${rows}</tbody>
@@ -8527,6 +8588,10 @@ async function renderDataBK() {
           <h1 class="page-title">Data BK</h1>
           <p style="font-size:14px; font-weight:600; color:#111; margin:4px 0 0;">${escHtml(scopeLabel)} · Bulan ${selectedBulan} · TA ${getTahunAjaran()}</p>
         </div>
+        ${isKelompok && bkWaSiap(u.kelompok_id).length ? `<div style="display:flex; align-items:center; gap:6px;">
+          <span style="font-size:11px; font-weight:800; color:var(--ink-soft); text-transform:uppercase; letter-spacing:.03em;">WA BK</span>
+          ${bkWaHtml(u.kelompok_id)}${bkNamaHtml(u.kelompok_id)}
+        </div>` : ''}
       </div>
 
       ${catatanTersedia ? '' : `<div style="background:#fdf3dd; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:12px; color:#8a6a24; line-height:1.6;">
