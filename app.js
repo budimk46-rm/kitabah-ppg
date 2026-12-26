@@ -4318,7 +4318,12 @@ async function renderSantri() {
   const u = App.user;
   const isAdmin = u.role === 'admin' || u.role === 'daerah';
   const isDesa = u.role === 'desa' || u.role === 'desa_view';
-  const isKelompok = u.role === 'kelompok' || u.role === 'pjp_kelompok' || u.role === 'guru';
+  // Tier kelompok HARUS sama dengan Dashboard (KELOMPOK_TIER): kelompok, Koordinator
+  // Kelompok, Wali KBM, Guru Generus. Dulu 'wali_kbm' belum masuk daftar ini, akibatnya
+  // scope-nya kosong — filteredKelompok berisi SEMUA kelompok, header rekap menampilkan
+  // angka total se-daerah, dan nama kelompok yang muncul kebetulan kelompok pertama di
+  // cache (mis. "Cirotadu"), walau user-nya Wali KBM kelompok lain.
+  const isKelompok = ['kelompok', 'pjp_kelompok', 'wali_kbm', 'guru'].includes(u.role);
 
   // Siapa yang boleh edit data generus langsung dari halaman Data Santri (dashboard rekap).
   // Disamakan dengan aturan di Kelola Kelas Generus (admin / pjp / guru / wali_kbm) dan
@@ -4343,6 +4348,25 @@ async function renderSantri() {
     filteredKelompok = kelompokList.filter(k => k.desa_id === u.desa_id || k.desa?.id === u.desa_id);
   } else if (isKelompok) {
     filteredKelompok = kelompokList.filter(k => k.id === u.kelompok_id);
+  }
+
+  // Akun level kelompok yang belum terhubung ke kelompok mana pun (kelompok_id kosong /
+  // kelompoknya sudah dihapus): JANGAN diteruskan. Kalau diteruskan, daftar kelompoknya
+  // kosong dan halaman bisa menampilkan data kelompok lain / seluruh daerah padahal akun
+  // ini hanya berhak atas kelompoknya sendiri.
+  if (isKelompok && !filteredKelompok.length) {
+    const roleNama = ROLE_LABELS[u.role] || u.role || '-';
+    main.innerHTML = `<div class="page-header"><h1 class="page-title">Data Santri / Generus</h1></div>
+      <div class="card" style="border:1.5px solid var(--rose); background:#fdf6f5;">
+        <div class="fw-bold" style="color:var(--rose); font-size:14px;">Akun ini belum terhubung ke kelompok</div>
+        <div style="font-size:12.5px; color:var(--ink-soft); line-height:1.6; margin-top:6px;">
+          Akun <b>${escHtml(u.nama_lengkap || u.username || '-')}</b> berperan ${escHtml(roleNama)}, tetapi
+          kelompoknya belum terdaftar (atau data kelompok gagal dimuat). Data generus sengaja tidak
+          ditampilkan supaya tidak tercampur dengan kelompok lain. Minta Admin melengkapi kolom
+          <b>Kelompok</b> di menu Kelola Pengguna, lalu muat ulang aplikasi.
+        </div>
+      </div>`;
+    return;
   }
 
   const kelompokIds = new Set(filteredKelompok.map(k => k.id));
@@ -4583,8 +4607,11 @@ async function renderSantri() {
       });
     });
   } else {
-    // Kelompok/Koordinator: total kelompok + detail per kelas
-    const klp = filteredKelompok[0];
+    // Kelompok/Koordinator: total kelompok + detail per kelas.
+    // Ambil kelompok milik user secara eksplisit — jangan cuma filteredKelompok[0] —
+    // supaya kalau daftar kelompok tidak sengaja berisi lebih dari satu, header rekap
+    // tetap memakai kelompok user sendiri, bukan kelompok pertama di cache.
+    const klp = filteredKelompok.find(k => k.id === u.kelompok_id) || filteredKelompok[0];
     tabelBody += statRow(klp?.nama || 'Kelompok Saya', statsTotal, true);
 
     // Load kelas untuk kelompok ini
@@ -5329,7 +5356,9 @@ async function renderSantri() {
           drawRow(k.nama, hitungStats(sk), false, true);
         });
       } else {
-        drawRow(filteredKelompok[0]?.nama||'Kelompok', statsTotal, true);
+        // PDF untuk user level kelompok: judul pakai kelompok milik user sendiri
+        // (bukan sekadar elemen pertama daftar kelompok).
+        drawRow((filteredKelompok.find(k => k.id === u.kelompok_id) || filteredKelompok[0])?.nama || 'Kelompok', statsTotal, true);
       }
 
       // Keterangan
