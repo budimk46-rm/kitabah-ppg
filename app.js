@@ -176,27 +176,29 @@ function hitungNaikLevel(tglLahir, kelasSekolah) {
      Caberawit  -> TK-A, TK-B, SD 1..6
      Pra Remaja -> SMP 1..3
      Remaja     -> SMA 1..3
-     Pra Nikah  -> KULIAH (lulus SMA)
+     Pra Nikah  -> KULIAH, BEKERJA, BELUM BEKERJA (lulus SMA)
    Nilainya sengaja memakai sebutan jenjang yang sama dengan JENJANG_ORDER
    ("SD 1".."SMA 3") supaya nyambung dengan data kelas & raport. */
 const KELAS_SEKOLAH_PER_TINGKATAN = {
   caberawit:  ['TK-A', 'TK-B', 'SD 1', 'SD 2', 'SD 3', 'SD 4', 'SD 5', 'SD 6'],
   pra_remaja: ['SMP 1', 'SMP 2', 'SMP 3'],
   remaja:     ['SMA 1', 'SMA 2', 'SMA 3'],
-  pra_nikah:  ['KULIAH'],
+  pra_nikah:  ['KULIAH', 'BEKERJA', 'BELUM BEKERJA'],
 };
 const SEMUA_KELAS_SEKOLAH = [
   ...KELAS_SEKOLAH_PER_TINGKATAN.caberawit,
   ...KELAS_SEKOLAH_PER_TINGKATAN.pra_remaja,
   ...KELAS_SEKOLAH_PER_TINGKATAN.remaja,
-  'KULIAH',
+  ...KELAS_SEKOLAH_PER_TINGKATAN.pra_nikah,
 ];
+// Kelas sekolah jenjang akhir — sudah tidak punya kenaikan kelas sekolah lagi.
+const KELAS_SEKOLAH_AKHIR = KELAS_SEKOLAH_PER_TINGKATAN.pra_nikah;
 
 // Kelas sekolah satu tahun kemudian. Yang MENYEBERANG jenjang inilah yang "pasti"
 // naik sekolah: TK-B -> SD 1, SD 6 -> SMP 1, SMP 3 -> SMA 1, SMA 3 -> KULIAH.
 function kelasSekolahTahunDepan(ks) {
   const k = String(ks || '').toUpperCase().trim();
-  if (!k || k === 'KULIAH') return '';
+  if (!k || KELAS_SEKOLAH_AKHIR.includes(k)) return '';
   if (k === 'TK-A') return 'TK-B';
   if (k === 'TK-B') return 'SD 1';
   const m = k.match(/^(SD|SMP|SMA)\s*([1-6])$/);
@@ -224,6 +226,8 @@ function normalisasiKelasSekolah(v) {
   if (/^(TK ?A|TKA)$/.test(s)) return 'TK-A';
   if (/^(TK ?B|TKB)$/.test(s)) return 'TK-B';
   if (/^(KULIAH|MAHASISWA|MAHASISWI|UNIVERSITAS|PERGURUAN TINGGI|PT)$/.test(s)) return 'KULIAH';
+  if (/^(BELUM BEKERJA|BELUM KERJA|BELUM MEMILIKI PEKERJAAN|BELUM ADA PEKERJAAN|BELUM DAPAT KERJA|MENCARI KERJA|MELAMAR KERJA|NGANGGUR)$/.test(s)) return 'BELUM BEKERJA';
+  if (/^(BEKERJA|KERJA|SUDAH BEKERJA|WIRASWASTA|WIRAUSAHA|KARYAWAN|KARYAWATI|PEGAWAI|BURUH|PETANI|PEDAGANG|ENTREPRENEUR)$/.test(s)) return 'BEKERJA';
   const m = s.match(/^(SD|MI|SMP|MTS|SLTP|SMA|SMK|MA|SLTA)\s*([1-6])$/);
   if (!m) return '';
   const n = parseInt(m[2], 10);
@@ -5117,7 +5121,7 @@ async function renderSantri() {
           </div>
           <div style="font-size:11px; color:var(--ink-soft);">
             Lengkapi lewat tombol ✏️ pada daftar generus → pilihan kelas sekolah menyesuaikan tingkatan
-            (Caberawit: TK-A/TK-B/SD 1–6 · Pra Remaja: SMP 1–3 · Remaja: SMA 1–3 · Pra Nikah: KULIAH).
+            (Caberawit: TK-A/TK-B/SD 1–6 · Pra Remaja: SMP 1–3 · Remaja: SMA 1–3 · Pra Nikah: KULIAH/BEKERJA/BELUM BEKERJA).
           </div>
         </div>
 
@@ -6103,7 +6107,7 @@ async function renderKelolaKelas() {
     const aoa = [
       [`DATA GENERUS — ${kls?.nama_kelas || ''} (${kls?.jenjang || ''})`],
       ['Format ini bisa langsung di-import ulang lewat tombol "Import Excel" di menu Kelola Kelas Generus.'],
-      ['Kolom Tanggal Lahir wajib format YYYY-MM-DD. Kolom Tingkatan: caberawit / pra_remaja / remaja / pra_nikah (kosongkan supaya otomatis dihitung dari usia). Kolom Kelas Sekolah (K): TK-A/TK-B, SD 1-6, SMP 1-3, SMA 1-3, KULIAH.'],
+      ['Kolom Tanggal Lahir wajib format YYYY-MM-DD. Kolom Tingkatan: caberawit / pra_remaja / remaja / pra_nikah (kosongkan supaya otomatis dihitung dari usia). Kolom Kelas Sekolah (K): TK-A/TK-B, SD 1-6, SMP 1-3, SMA 1-3, KULIAH/BEKERJA/BELUM BEKERJA.'],
       ['No', 'Nama', 'Tanggal Lahir', 'L/P', 'Tingkatan', 'Nama Orang Tua/Wali', 'NIS', '', '', '', 'Kelas Sekolah'],
       ...santriList.map((s, i) => [
         i + 1,
@@ -22398,7 +22402,7 @@ function openAddSantriModal(kelasId, existingSantri, onSaved, kelompokAsalId) {
   </div>`;
 
   // Pilihan Kelas Sekolah mengikuti tingkatan (otomatis dari tgl lahir / pilihan manual),
-  // mis. Caberawit → TK-A/TK-B/SD 1-6, Pra Remaja → SMP 1-3, Remaja → SMA 1-3, Pra Nikah → KULIAH.
+  // mis. Caberawit → TK-A/TK-B/SD 1-6, Pra Remaja → SMP 1-3, Remaja → SMA 1-3, Pra Nikah → KULIAH/BEKERJA/BELUM BEKERJA.
   const renderKelasSekolahOpts = () => {
     const selK = document.getElementById('strKelasSekolah');
     if (!selK) return;
@@ -22421,7 +22425,9 @@ function openAddSantriModal(kelasId, existingSantri, onSaved, kelompokAsalId) {
     const th = new Date().getFullYear() + 1;
     info.innerHTML = depan
       ? `Tahun ajaran ${th}/${th + 1} naik ke <b style="color:var(--green);">${escHtml(depan)}</b>`
-      : 'Sudah di jenjang akhir — tidak naik kelas lagi';
+      : (KELAS_SEKOLAH_AKHIR.includes(v)
+          ? 'Jenjang akhir (Pra Nikah) — tidak ada kenaikan kelas sekolah'
+          : 'Sudah di jenjang akhir — tidak naik kelas lagi');
   };
 
   // Auto-hitung tingkatan saat tgl lahir diubah
@@ -22585,7 +22591,7 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
     <div class="modal-body">
       <div style="background:var(--green-soft); border-radius:var(--radius-sm); padding:12px 14px; margin-bottom:16px; font-size:13px; color:var(--green);">
         <b>Petunjuk:</b> Upload file Excel yang sudah diisi sesuai template. Sistem akan memvalidasi tiap baris sebelum menyimpan.
-        Kolom <b>K – Kelas Sekolah</b> opsional (TK-A/TK-B, SD 1–6, SMP 1–3, SMA 1–3, KULIAH; boleh ditulis SD1/SMK 2/mahasiswa).
+        Kolom <b>K – Kelas Sekolah</b> opsional (TK-A/TK-B, SD 1–6, SMP 1–3, SMA 1–3, KULIAH/BEKERJA/BELUM BEKERJA; boleh ditulis SD1/SMK 2/mahasiswa).
       </div>
       <div id="importDropZone"
         style="border:2px dashed var(--line); border-radius:var(--radius); padding:32px; text-align:center; cursor:pointer; transition:all .15s;"
@@ -22630,7 +22636,7 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
 
       // Baca semua cell secara raw, mapping kolom:
       // A=No, B=Nama, C=TglLahir, D=JK, E=Tingkatan, F=Ortu, G=NIS, H=NamaKelas, I=Jenjang, J=Semester
-      // K=KelasSekolah (opsional; TK-A/TK-B/SD 1..6/SMP 1..3/SMA 1..3/KULIAH)
+      // K=KelasSekolah (opsional; TK-A/TK-B/SD 1..6/SMP 1..3/SMA 1..3/KULIAH/BEKERJA/BELUM BEKERJA)
       // Data mulai baris 5, baris 5-6 adalah CONTOH — kita deteksi otomatis
       const range = window.XLSX.utils.decode_range(ws['!ref'] || 'A1:K36');
       parsedRows = [];
@@ -22673,7 +22679,7 @@ async function openImportExcelModal(kelasId, kelompokId, onDone) {
         if (!tglLahir || !/^\d{4}-\d{2}-\d{2}$/.test(tglLahir)) rowErrors.push('Format tgl lahir salah (harus YYYY-MM-DD)');
         if (jk && !['L','P'].includes(jk)) rowErrors.push('Jenis kelamin harus L atau P');
         if (tingk && !['caberawit','pra_remaja','remaja','pra_nikah'].includes(tingk)) rowErrors.push('Tingkatan tidak valid');
-        if (kelSekRaw && !kelSek) rowErrors.push(`Kelas sekolah "${kelSekRaw}" tidak dikenal (contoh: TK-A, SD 3, SMP 1, SMA 2, KULIAH)`);
+        if (kelSekRaw && !kelSek) rowErrors.push(`Kelas sekolah "${kelSekRaw}" tidak dikenal (contoh: TK-A, SD 3, SMP 1, SMA 2, KULIAH, BEKERJA)`);
 
         const tingkatanOtomatis = tglLahir ? hitungTingkatan(tglLahir) : '';
         const tingkatanFinal = tingk || tingkatanOtomatis;
