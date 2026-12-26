@@ -4417,6 +4417,39 @@ async function renderSantri() {
     const btns = editSantriBtnHtml(s) + hapusSantriBtnHtml(s);
     return btns ? `<div style="display:flex; gap:4px; justify-content:center;">${btns}</div>` : '';
   }
+
+  // ── Kolom "Kelas Sekolah" di tabel Data Santri ───────────────────────────────
+  // Ditampilkan kalau kolom kelas_sekolah sudah ada di database. Nilai kosong ditulis
+  // "belum diisi" — bukan disembunyikan — supaya user langsung tahu nama generus mana
+  // yang sudah diupdate dan mana yang belum. Baris rekap (total daerah / desa / kelompok /
+  // kelas) menampilkan progres "terisi/total (persen)".
+  const klsSekKolom = (typeof SB !== 'undefined' && typeof SB.kelasSekolahSiap === 'function')
+    ? !!SB.kelasSekolahSiap()
+    : santriFiltered.some(s => normalisasiKelasSekolah(s.kelas_sekolah));
+  const KOL_TABEL = klsSekKolom ? 7 : 6;   // jumlah kolom tabel rekap (lihat tabelHeader)
+  const klsSekTerisi = (list) => (list || []).filter(s => normalisasiKelasSekolah(s.kelas_sekolah)).length;
+  // Sel kelas sekolah per generus (letaknya di kanan, sebelum tombol aksi).
+  const klsSekTd = (s) => {
+    if (!klsSekKolom) return '';
+    const ks = normalisasiKelasSekolah(s.kelas_sekolah);
+    return ks
+      ? `<td style="text-align:center; padding:4px 6px;"><span style="display:inline-block; font-size:11px; font-weight:700; color:var(--green); padding:2px 8px; border:1px solid var(--line); border-radius:999px; background:var(--green-soft);">${escHtml(ks)}</span></td>`
+      : `<td style="text-align:center; padding:4px 6px; font-size:11px; font-style:italic; color:var(--ink-soft);">belum diisi</td>`;
+  };
+  // Sel rekap progres pengisian kelas sekolah (baris total / desa / kelompok / kelas).
+  const klsSekRekapTd = (list, onHeader = false) => {
+    if (!klsSekKolom) return '';
+    const total = (list || []).length;
+    if (!total) {
+      return `<td style="text-align:center; padding:6px 8px; font-size:11px; color:${onHeader ? '#d6e7d9' : 'var(--ink-soft)'};">—</td>`;
+    }
+    const terisi = klsSekTerisi(list);
+    const persen = Math.round(terisi / total * 100);
+    const warna = terisi === total
+      ? (onHeader ? '#eafff0' : 'var(--green)')
+      : (onHeader ? '#d6e7d9' : 'var(--ink-soft)');
+    return `<td style="text-align:center; padding:6px 8px; font-size:11px; font-weight:${terisi ? '700' : '500'}; color:${warna};">${terisi}/${total} <span style="font-weight:500;">(${persen}%)</span></td>`;
+  };
   window.SD_hapusSantri = async (id) => {
     // Cari lewat santriById (sudah difilter sesuai peran), jadi onclick yang "nyasar"
     // ke santri di luar wilayah tugas tidak akan pernah menghapus apa pun.
@@ -4467,7 +4500,7 @@ async function renderSantri() {
     return s;
   }
 
-  function statRow(label, stats, isHeader=false, indent=false) {
+  function statRow(label, stats, isHeader=false, indent=false, list=null) {
     const tot = (stats.total.L||0) + (stats.total.P||0);
     const grand = TINGKATAN_LIST.reduce((n,t) => n + (stats[t].L||0) + (stats[t].P||0), 0);
     const bg = isHeader ? 'background:var(--green); color:#fff;' : indent ? 'background:var(--white);' : 'background:var(--green-soft);';
@@ -4480,6 +4513,7 @@ async function renderSantri() {
           <span style="color:${isHeader?'#cfe':'#1a6b3a'};">${stats[t].L||0}L</span>
           <span style="color:${isHeader?'#fcc':'#a6483b'}; margin-left:3px;">${stats[t].P||0}P</span>
         </td>`).join('')}
+      ${klsSekRekapTd(list, isHeader)}
       <td style="text-align:center; padding:6px 8px; font-weight:800; font-size:13px;">${grand}</td>
     </tr>`;
   }
@@ -4489,7 +4523,7 @@ async function renderSantri() {
   // ke Kelola Kelas Generus atau "pinjam" identitas kelompok.
   function detailNamaHtml(santriKlp, uid) {
     if (!santriKlp.length) {
-      return `<tr class="sd_detail_${uid}" style="display:none;"><td colspan="6" style="padding:6px 10px 6px 24px; font-size:12px; color:var(--ink-soft); font-style:italic; background:#fff;">Belum ada santri di kelompok ini</td></tr>`;
+      return `<tr class="sd_detail_${uid}" style="display:none;"><td colspan="${KOL_TABEL}" style="padding:6px 10px 6px 24px; font-size:12px; color:var(--ink-soft); font-style:italic; background:#fff;">Belum ada santri di kelompok ini</td></tr>`;
     }
     const byKelas = {};
     santriKlp.forEach(s => {
@@ -4499,7 +4533,7 @@ async function renderSantri() {
     let html = '';
     Object.entries(byKelas).forEach(([kelasNama, list]) => {
       html += `<tr class="sd_detail_${uid}" style="display:none; background:#fff;">
-        <td colspan="6" style="padding:6px 10px 3px 24px; font-size:11px; font-weight:800; color:var(--green); text-transform:uppercase; letter-spacing:.03em;">${escHtml(kelasNama)} <span style="color:var(--ink-soft); font-weight:600;">(${list.length})</span></td>
+        <td colspan="${KOL_TABEL}" style="padding:6px 10px 3px 24px; font-size:11px; font-weight:800; color:var(--green); text-transform:uppercase; letter-spacing:.03em;">${escHtml(kelasNama)} <span style="color:var(--ink-soft); font-weight:600;">(${list.length})</span></td>
       </tr>`;
       list.sort((a,b)=>(a.nama||'').localeCompare(b.nama||'')).forEach((s, idx) => {
         html += `<tr class="sd_detail_${uid}" style="display:none; background:#fff;">
@@ -4507,8 +4541,8 @@ async function renderSantri() {
             ${idx+1}. ${escHtml(s.nama)}
             <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel||'-'})</span>
             ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
-            ${normalisasiKelasSekolah(s.kelas_sekolah) ? `<span style="color:var(--green); font-size:10.5px; margin-left:4px; padding:1px 5px; border:1px solid var(--line); border-radius:6px;">${escHtml(normalisasiKelasSekolah(s.kelas_sekolah))}</span>` : ''}
           </td>
+          ${klsSekTd(s)}
           <td style="background:#fff; text-align:center;">${santriRowActionsHtml(s)}</td>
         </tr>`;
       });
@@ -4527,6 +4561,7 @@ async function renderSantri() {
           <span style="color:#1a6b3a;">${stats[t].L||0}L</span>
           <span style="color:#a6483b; margin-left:3px;">${stats[t].P||0}P</span>
         </td>`).join('')}
+      ${klsSekRekapTd(santriKlp)}
       <td style="text-align:center; padding:6px 8px; font-weight:800; font-size:13px;">${grand}</td>
     </tr>`;
     row += detailNamaHtml(santriKlp, uid);
@@ -4558,7 +4593,7 @@ async function renderSantri() {
   // ── Render header tabel ──
   const tabelHeader = `
     <div class="table-wrap">
-    <table style="min-width:600px; border-collapse:collapse; width:100%;">
+    <table style="min-width:${klsSekKolom ? 720 : 600}px; border-collapse:collapse; width:100%;">
       <thead>
         <tr style="background:var(--green); color:#fff;">
           <th style="padding:10px; text-align:left; font-size:12px;">Kelompok / Desa</th>
@@ -4566,6 +4601,7 @@ async function renderSantri() {
           <th style="text-align:center; padding:8px 4px; font-size:11px;">Pra Remaja</th>
           <th style="text-align:center; padding:8px 4px; font-size:11px;">Remaja</th>
           <th style="text-align:center; padding:8px 4px; font-size:11px;">Pra Nikah</th>
+          ${klsSekKolom ? `<th style="text-align:center; padding:8px 4px; font-size:11px; min-width:110px;">Kelas Sekolah</th>` : ''}
           <th style="text-align:center; padding:8px; font-size:11px;">Total</th>
         </tr>
       </thead>
@@ -4575,7 +4611,7 @@ async function renderSantri() {
 
   if (isAdmin) {
     // Admin: total daerah + per desa + per kelompok
-    tabelBody += statRow('TOTAL SELURUH DAERAH', statsTotal, true);
+    tabelBody += statRow('TOTAL SELURUH DAERAH', statsTotal, true, false, santriFiltered);
     Object.entries(desaMap).forEach(([desaNama, klpList], desaIdx) => {
       const santriDesa = santriFiltered.filter(s => {
         const kid = kelompokSantriId(s);
@@ -4585,15 +4621,16 @@ async function renderSantri() {
       const statsDesa = hitungStats(santriDesa);
       // Baris spasi antar desa (kecuali yang pertama sudah ada setelah total)
       if (desaIdx > 0) {
-        tabelBody += `<tr><td colspan="6" style="padding:4px; background:var(--line); height:4px;"></td></tr>`;
+        tabelBody += `<tr><td colspan="${KOL_TABEL}" style="padding:4px; background:var(--line); height:4px;"></td></tr>`;
       }
-      tabelBody += `<tr style="background:#e8f0e8;"><td colspan="6" style="padding:8px 10px; font-size:13px; font-weight:800; color:var(--green); border-top:2px solid var(--green);">📍 ${escHtml(desaNama)} &nbsp;·&nbsp; ${santriDesa.length} generus</td></tr>`;
+      tabelBody += `<tr style="background:#e8f0e8;"><td colspan="${KOL_TABEL}" style="padding:8px 10px; font-size:13px; font-weight:800; color:var(--green); border-top:2px solid var(--green);">📍 ${escHtml(desaNama)} &nbsp;·&nbsp; ${santriDesa.length} generus</td></tr>`;
       tabelBody += `<tr style="background:var(--green-soft);">
         <td style="padding:4px 10px; font-size:10.5px;"></td>
         ${TINGKATAN_LIST.map(t => `<td style="text-align:center; padding:4px 4px; font-size:10.5px; font-weight:700; color:var(--green);">${escHtml(TINGKATAN_LABELS[t])}</td>`).join('')}
+        ${klsSekKolom ? `<td style="text-align:center; padding:4px 4px; font-size:10.5px; font-weight:700; color:var(--green);">Terisi</td>` : ''}
         <td style="text-align:center; padding:4px 4px; font-size:10.5px; font-weight:700; color:var(--green);">Total</td>
       </tr>`;
-      tabelBody += statRow('Total ' + desaNama, statsDesa, false, false);
+      tabelBody += statRow('Total ' + desaNama, statsDesa, false, false, santriDesa);
       klpList.forEach(k => {
         const santriKlp = santriFiltered.filter(s => kelompokSantriId(s) === k.id);
         const statsKlp = hitungStats(santriKlp);
@@ -4602,7 +4639,7 @@ async function renderSantri() {
     });
   } else if (isDesa) {
     // Desa: total desa + per kelompok
-    tabelBody += statRow('TOTAL ' + (u.desa_nama || 'DESA SAYA'), statsTotal, true);
+    tabelBody += statRow('TOTAL ' + (u.desa_nama || 'DESA SAYA'), statsTotal, true, false, santriFiltered);
     Object.entries(desaMap).forEach(([desaNama, klpList]) => {
       klpList.forEach(k => {
         const santriKlp = santriFiltered.filter(s => kelompokSantriId(s) === k.id);
@@ -4616,7 +4653,7 @@ async function renderSantri() {
     // supaya kalau daftar kelompok tidak sengaja berisi lebih dari satu, header rekap
     // tetap memakai kelompok user sendiri, bukan kelompok pertama di cache.
     const klp = filteredKelompok.find(k => k.id === u.kelompok_id) || filteredKelompok[0];
-    tabelBody += statRow(klp?.nama || 'Kelompok Saya', statsTotal, true);
+    tabelBody += statRow(klp?.nama || 'Kelompok Saya', statsTotal, true, false, santriFiltered);
 
     // Load kelas untuk kelompok ini
     const myKelasList = sortKelas(await SB.kelas.getByKelompok(klp?.id || u.kelompok_id));
@@ -4631,6 +4668,7 @@ async function renderSantri() {
         <td colspan="4" style="padding:8px 10px; font-size:12px; color:var(--ink-soft);">
           <span style="color:#1a6b3a; font-weight:700;">${lCount} L</span> · <span style="color:#a6483b; font-weight:700;">${pCount} P</span>
         </td>
+        ${klsSekRekapTd(santriKelas)}
         <td style="text-align:center; font-weight:800; font-size:13px;">${santriKelas.length}</td>
       </tr>`;
 
@@ -4641,18 +4679,18 @@ async function renderSantri() {
               ${idx+1}. ${escHtml(s.nama)}
               <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel})</span>
               ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
-              ${normalisasiKelasSekolah(s.kelas_sekolah) ? `<span style="color:var(--green); font-size:10.5px; margin-left:4px; padding:1px 5px; border:1px solid var(--line); border-radius:6px;">${escHtml(normalisasiKelasSekolah(s.kelas_sekolah))}</span>` : ''}
             </td>
+            ${klsSekTd(s)}
             <td style="text-align:center;">${santriRowActionsHtml(s)}</td>
           </tr>`;
         });
       } else {
-        tabelBody += `<tr><td colspan="6" style="padding:6px 10px 6px 24px; font-size:12px; color:var(--ink-soft); font-style:italic;">Belum ada santri di kelas ini</td></tr>`;
+        tabelBody += `<tr><td colspan="${KOL_TABEL}" style="padding:6px 10px 6px 24px; font-size:12px; color:var(--ink-soft); font-style:italic;">Belum ada santri di kelas ini</td></tr>`;
       }
     }
 
     if (!myKelasList.length) {
-      tabelBody += `<tr><td colspan="6" style="padding:12px 10px; font-size:12px; color:var(--ink-soft); text-align:center;">Belum ada kelas. Tambahkan di menu Kelola Kelas Generus.</td></tr>`;
+      tabelBody += `<tr><td colspan="${KOL_TABEL}" style="padding:12px 10px; font-size:12px; color:var(--ink-soft); text-align:center;">Belum ada kelas. Tambahkan di menu Kelola Kelas Generus.</td></tr>`;
     }
 
     // Santri yang belum masuk kelas (kelas_id kosong) tetap didaftar di sini: sebelumnya
@@ -4663,6 +4701,7 @@ async function renderSantri() {
       tabelBody += `<tr style="background:var(--green-soft); border-top:2px solid var(--green);">
         <td style="padding:8px 10px; font-size:13px; font-weight:700; color:var(--green);">Belum Masuk Kelas</td>
         <td colspan="4" style="padding:8px 10px; font-size:12px; color:var(--ink-soft);">generus yang belum dimasukkan ke kelas manapun</td>
+        ${klsSekRekapTd(belumKelas)}
         <td style="text-align:center; font-weight:800; font-size:13px;">${belumKelas.length}</td>
       </tr>`;
       belumKelas.sort((a,b) => (a.nama||'').localeCompare(b.nama||'')).forEach((s, idx) => {
@@ -4671,8 +4710,8 @@ async function renderSantri() {
             ${idx+1}. ${escHtml(s.nama)}
             <span style="color:${s.jenis_kel==='L'?'#1a6b3a':'#a6483b'}; font-weight:600; margin-left:4px;">(${s.jenis_kel||'-'})</span>
             ${s.tgl_lahir ? `<span style="color:var(--ink-soft); font-size:11px; margin-left:4px;">${hitungUsia(s.tgl_lahir)} thn</span>` : ''}
-            ${normalisasiKelasSekolah(s.kelas_sekolah) ? `<span style="color:var(--green); font-size:10.5px; margin-left:4px; padding:1px 5px; border:1px solid var(--line); border-radius:6px;">${escHtml(normalisasiKelasSekolah(s.kelas_sekolah))}</span>` : ''}
           </td>
+          ${klsSekTd(s)}
           <td style="text-align:center;">${santriRowActionsHtml(s)}</td>
         </tr>`;
       });
@@ -4837,6 +4876,16 @@ async function renderSantri() {
         ${(isAdmin || isDesa) ? ' · Klik baris nama kelompok untuk lihat daftar nama per kelas' : ''}
         ${canEditSantri ? ' · ✏️ = edit data generus · 🗑️ = hapus permanen (tidak bisa dikembalikan)' : ''}
       </div>
+      ${klsSekKolom ? (() => {
+        const terisi = klsSekTerisi(santriFiltered);
+        const total = santriFiltered.length;
+        const persen = total ? Math.round(terisi / total * 100) : 0;
+        return `<div style="margin-top:4px; font-size:11.5px; color:var(--ink-soft); line-height:1.55;">
+          🎓 Kolom <b>Kelas Sekolah</b> = kelas sekolah saat ini tiap generus ·
+          sudah diisi <b style="color:var(--green);">${terisi}</b> dari <b>${total}</b> generus (${persen}%) ·
+          tanda <i style="color:var(--ink-soft);">belum diisi</i> = belum diupdate. Lengkapi lewat tombol ✏️ di nama generus.
+        </div>`;
+      })() : ''}
     </div>
   `;
 
