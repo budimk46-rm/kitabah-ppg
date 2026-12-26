@@ -604,11 +604,43 @@ function toTitleCase(str) {
 // (pengurus sudah ada tapi nomor WA belum diisi).
 const WA_ICON_SVG = '<svg viewBox="0 0 24 24" fill="#fff" width="14" height="14"><path d="M17.5 14.4l-2-1c-.3-.1-.5-.1-.7.1l-.9 1.1c-.2.2-.4.2-.6.1-1.2-.6-2.2-1.3-3-2.3-.8-.9-1.3-2-1.5-3.1 0-.3 0-.5.2-.6l.7-.8c.2-.2.2-.4.1-.7l-1-2.3c-.1-.3-.3-.5-.6-.5h-.8c-.3 0-.7.1-.9.4-.8.8-1.2 1.8-1.1 2.9.2 2 1.2 3.9 2.7 5.4 1.5 1.5 3.4 2.5 5.4 2.7 1.1.1 2.1-.3 2.9-1.1.3-.3.4-.6.4-.9v-.8c0-.3-.2-.5-.3-.5z"/><path d="M12 2C6.5 2 2 6.5 2 12c0 1.8.5 3.5 1.3 5L2 22l5.2-1.3c1.5.8 3.1 1.3 4.8 1.3 5.5 0 10-4.5 10-10S17.5 2 12 2zm0 18c-1.6 0-3.1-.4-4.4-1.2l-.3-.2-3.1.8.8-3-.2-.3C4 14.8 3.5 13.4 3.5 12 3.5 7.3 7.3 3.5 12 3.5S20.5 7.3 20.5 12 16.7 20 12 20z"/></svg>';
 
+// Digit nomor WA yang sudah dinormalkan: "0812…", "+62 812…" dan link rusak
+// lama "wa.me/6262 812…" semuanya jadi "812…" (awalan 0 / 62 dibuang).
+function waDigits(s) {
+  return String(s || '').replace(/[^0-9]/g, '').replace(/^(?:62|0)+/, '');
+}
+// Tautan WhatsApp dari objek pengurus/anggota: pakai .wa_link kalau ada, kalau tidak
+// dibentuk dari .no_hp. Nomor wa.me dinormalkan supaya "+62 812…" tidak jadi
+// wa.me/6262… (dulu bisa salah; 70 baris data lama kena). Link non-nomor
+// (mis. grup chat.whatsapp.com/…) dipakai apa adanya.
+function waLinkOf(p) {
+  if (!p) return '';
+  const link = String(p.wa_link || '').trim();
+  const m = link.match(/^https?:\/\/(?:wa\.me\/|api\.whatsapp\.com\/send\?phone=)\+?([0-9]+)/i);
+  if (m) {
+    const d = waDigits(m[1]);
+    return d ? 'https://wa.me/62' + d : link;
+  }
+  if (link) return link;
+  const d = waDigits(p.no_hp);
+  return d ? 'https://wa.me/62' + d : '';
+}
+// Kunci pembanding nomor WA — dipakai untuk menggabungkan data yang dobel (mis. satu
+// orang tercatat dua kali di Data Pengurus: dapukan "BK" + "BK Kelompok"). Nomor
+// dibandingkan dalam bentuk digit 8xx (tanpa awalan 0/62); kalau bukan nomor,
+// tautannya dibandingkan apa adanya.
+function waKeyOf(p) {
+  const link = waLinkOf(p);
+  if (!link) return '';
+  const d = waDigits(p.no_hp || link);
+  return d.length >= 8 ? d.slice(-11) : link.trim();
+}
+
 // Tombol bulat WhatsApp — dipakai di Data Pengurus, Kelola Pengguna, Data BK, dst.
 // Butuh objek dengan .no_hp atau .wa_link. `title` opsional: penjelasan nomor siapa
 // yang dihubungi (default "WhatsApp").
 function waBtn(p, title) {
-  const waLink = p.wa_link || (p.no_hp ? 'https://wa.me/62'+p.no_hp.replace(/^0/,'').replace(/[^0-9]/g,'') : '');
+  const waLink = waLinkOf(p);
   return waLink ? `<a href="${escHtml(waLink)}" target="_blank" rel="noopener" style="display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; background:#25d366; border-radius:50%; flex-shrink:0;" title="${escHtml(title || 'WhatsApp')}">
     ${WA_ICON_SVG}
   </a>` : '';
@@ -8015,7 +8047,17 @@ async function renderDataBK() {
   //   • pengurus ada tapi nomor belum diisi → ikon WA abu-abu, tidak bisa diklik
   //   • belum ada pengurus BK → tanda "—"
   function bkWaSiap(klpId) {
-    return (bkPengurusByKlp[klpId] || []).filter(p => p.wa_link || p.no_hp);
+    const list = (bkPengurusByKlp[klpId] || []).filter(p => p.wa_link || p.no_hp);
+    // Satu orang bisa tercatat lebih dari sekali di Data Pengurus (data lama: dapukan
+    // "BK" + "BK Kelompok" dengan nomor sama) → tombol WA cukup satu per nomor unik.
+    // Dua pengurus BK berbeda (nomor berbeda) tetap dapat dua tombol.
+    const seen = new Set();
+    return list.filter(p => {
+      const key = waKeyOf(p);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
   function bkWaHtml(klpId) {
     const list = bkPengurusByKlp[klpId] || [];
@@ -8024,7 +8066,7 @@ async function renderDataBK() {
     }
     const siap = bkWaSiap(klpId);
     if (!siap.length) {
-      const namaSemua = list.map(p => p.nama || 'Pengurus BK').join(', ');
+      const namaSemua = [...new Set(list.map(p => p.nama || 'Pengurus BK'))].join(', ');
       return `<span title="${escHtml(namaSemua)} — nomor WA belum diisi di Data Pengurus"
         style="display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; background:#c9cdc7; border-radius:50%; flex-shrink:0;">${WA_ICON_SVG}</span>`;
     }
